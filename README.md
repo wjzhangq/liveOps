@@ -50,7 +50,7 @@ gpu: true
 ## 使用与排查
 
 - **文件日志**：切换标签时先加载最近几行，再通过 SSE 接收新增内容。程序轮询同名文件以跟踪轮转。快速截断后立即写回、加载与订阅间隙或断线期间可能漏行；回看时旧行仍可能被移出。需要完整记录时请查原始日志。
-- **Docker**：运行账户需能访问 `/var/run/docker.sock`。该权限通常等同于主机管理员权限，不要为方便而向所有用户开放套接字。当前版本不支持 `application/vnd.docker.raw-stream`，因此容器可列出但日志可能无法读取；重新订阅也可能重复历史行。没有 Docker 时请设置 `log.docker_log: false`。
+- **Docker**：运行账户需能访问 `/var/run/docker.sock`；设置环境变量 `DOCKER_HOST=unix:///其他路径.sock` 可改用其他 Unix 套接字，`tcp://` 等非 Unix 地址会被忽略并回退到默认套接字。该权限通常等同于主机管理员权限，不要为方便而向所有用户开放套接字。当前版本不支持 `application/vnd.docker.raw-stream`，因此容器可列出但日志可能无法读取；重新订阅也可能重复历史行。没有 Docker 时请设置 `log.docker_log: false`。
 - **GPU**：按硬件安装对应驱动及 `nvidia-smi` 或 `xpu-smi`，确保运行账户能执行。页面显示型号、利用率、显存用量和总量、温度及功耗，不支持的指标显示 `—`。服务端启动后立即采集，目标周期为 1 秒，慢命令会延迟更新。浏览器可选择 1、2、5、10 秒读取共享快照，不改变采集周期。NVIDIA 设备编号取自 `nvidia-smi` 的 `index` 字段。命令失败时，`/api/gpu` 的 `errors` 会附带命令的标准错误输出。Intel 当前仅查询设备 `0`，命令及输出格式需在目标主机验证。
 - **页面无数据**：检查 `GET /api/config` 的开关、`GET /api/sources` 的来源及告警、`GET /api/gpu` 的 `errors` 和 `updated_at`。若没有文件来源且 Docker 不可用，来源请求失败可能中断页面初始化。通过反向代理时请同时转发 `/web/` 和 `/api/`，对 `/api/logs/stream` 关闭响应缓冲。
 

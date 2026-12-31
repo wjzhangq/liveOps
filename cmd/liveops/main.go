@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"liveops/internal/config"
@@ -100,8 +101,13 @@ func install(args []string) error {
 }
 
 func defaultDockerSocket() string {
-	if path := os.Getenv("DOCKER_HOST"); len(path) > 10 && path[:10] == "unix://" {
-		return path[7:]
+	return dockerSocketFromHost(os.Getenv("DOCKER_HOST"))
+}
+
+// dockerSocketFromHost only honors unix:// hosts; the client cannot dial TCP or SSH endpoints.
+func dockerSocketFromHost(host string) string {
+	if path, ok := strings.CutPrefix(host, "unix://"); ok && path != "" {
+		return path
 	}
 	return "/var/run/docker.sock"
 }
