@@ -1,4 +1,4 @@
-name: Build and release Logview
+name: Build and release liveops
 
 on:
   push:
@@ -34,9 +34,9 @@ jobs:
         run: |
           mkdir -p dist
           for arch in amd64 arm64; do
-            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "dist/logview-linux-$arch" ./cmd/logview
+            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "dist/liveops-linux-$arch" ./cmd/liveops
           done
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/logview-linux-*
+          files: dist/liveops-linux-*

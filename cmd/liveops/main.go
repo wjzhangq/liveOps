@@ -12,11 +12,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"logview/internal/config"
-	"logview/internal/dockersource"
-	"logview/internal/gpu"
-	"logview/internal/httpserver"
-	"logview/internal/service"
+	"liveops/internal/config"
+	"liveops/internal/dockersource"
+	"liveops/internal/gpu"
+	"liveops/internal/httpserver"
+	"liveops/internal/service"
 )
 
 func main() {
@@ -34,7 +34,7 @@ func run(args []string) error {
 			return (service.Manager{}).Uninstall()
 		}
 	}
-	flags := flag.NewFlagSet("logview", flag.ContinueOnError)
+	flags := flag.NewFlagSet("liveops", flag.ContinueOnError)
 	configPath := flags.String("config", "config.yaml", "path to YAML configuration")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -53,7 +53,7 @@ func run(args []string) error {
 	}
 	server := httpserver.New(cfg, docker, collector)
 	address := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
-	log.Printf("logview listening on %s", address)
+	log.Printf("liveops listening on %s", address)
 	return http.ListenAndServe(address, server.Handler())
 }
 

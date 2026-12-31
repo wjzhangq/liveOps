@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const unitPath = "/etc/systemd/system/logview.service"
+const unitPath = "/etc/systemd/system/liveops.service"
 
 type Manager struct {
 	UnitPath  string
@@ -27,7 +27,7 @@ func (m Manager) Install(binary, configPath, workDir string) error {
 	if !filepath.IsAbs(binary) || !filepath.IsAbs(configPath) || !filepath.IsAbs(workDir) {
 		return errors.New("binary, config, and working directory must be absolute paths")
 	}
-	data := fmt.Sprintf("[Unit]\nDescription=Logview read-only server\nAfter=network.target docker.service\n\n[Service]\nType=simple\nWorkingDirectory=%s\nExecStart=%s --config %s\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n", systemdEscape(workDir), systemdEscape(binary), systemdEscape(configPath))
+	data := fmt.Sprintf("[Unit]\nDescription=liveops read-only server\nAfter=network.target docker.service\n\n[Service]\nType=simple\nWorkingDirectory=%s\nExecStart=%s --config %s\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n", systemdEscape(workDir), systemdEscape(binary), systemdEscape(configPath))
 	if err := os.MkdirAll(filepath.Dir(m.path()), 0755); err != nil {
 		return err
 	}
@@ -40,14 +40,14 @@ func (m Manager) Install(binary, configPath, workDir string) error {
 	if err := m.systemctl("daemon-reload"); err != nil {
 		return err
 	}
-	if err := m.systemctl("enable", "--now", "logview.service"); err != nil {
+	if err := m.systemctl("enable", "--now", "liveops.service"); err != nil {
 		return err
 	}
 	return nil
 }
 
 func (m Manager) Uninstall() error {
-	if err := m.systemctl("disable", "--now", "logview.service"); err != nil {
+	if err := m.systemctl("disable", "--now", "liveops.service"); err != nil {
 		return err
 	}
 	if err := os.Remove(m.path()); err != nil && !errors.Is(err, os.ErrNotExist) {

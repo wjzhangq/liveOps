@@ -1,20 +1,20 @@
-# Logview
+# liveops
 
-Logview 是一个 Linux 单机只读 Web 工具，用于跟踪本机文件和 Docker 容器日志、查看 GPU 状态。网页随 Go 程序一起打包，运行时无需安装 Go、Node.js 或独立 Web 服务器。
+liveops 是一个 Linux 单机只读 Web 工具，用于跟踪本机文件和 Docker 容器日志、查看 GPU 状态。网页随 Go 程序一起打包，运行时无需安装 Go、Node.js 或独立 Web 服务器。
 
 > **默认监听 `0.0.0.0:8080`，没有登录认证或内置 TLS。** 能连接到服务的人就能查看日志。请限制防火墙来源，或像下面的示例一样只监听本机，通过 SSH 隧道远程访问。
 
 ## 快速试用：只看文件日志
 
-在 Linux 上运行 `uname -m`，从项目的 GitHub Releases 选择对应文件：`x86_64` 对应 `logview-linux-amd64`，`aarch64` 对应 `logview-linux-arm64`。将下载的文件重命名为 `logview`，在该目录执行：
+在 Linux 上运行 `uname -m`，从项目的 GitHub Releases 选择对应文件：`x86_64` 对应 `liveops-linux-amd64`，`aarch64` 对应 `liveops-linux-arm64`。将下载的文件重命名为 `liveops`，在该目录执行：
 
 ```sh
-chmod +x ./logview
+chmod +x ./liveops
 demo=$(mktemp -d)
 printf 'first line\n' > "$demo/app.log"
 printf 'host: 127.0.0.1\nlog:\n  app: "%s/app.log"\n  docker_log: false\ngpu: false\n' "$demo" > "$demo/config.yaml"
 printf '测试日志路径：%s/app.log\n' "$demo"
-./logview --config "$demo/config.yaml"
+./liveops --config "$demo/config.yaml"
 ```
 
 打开 `http://127.0.0.1:8080/web/`，在 `app` 标签下应看到 `first line`。在另一个终端用启动时打印的实际路径执行 `printf 'second line\n' >> /实际路径/app.log`，检查新行是否出现。按 `Ctrl+C` 停止服务。
@@ -23,7 +23,7 @@ printf '测试日志路径：%s/app.log\n' "$demo"
 
 ## 配置
 
-`./logview` 读取**当前工作目录**下的 `config.yaml`。也可执行 `./logview --config /opt/logview/config.yaml`。修改后重启生效。即使显式指定的配置文件不存在，程序也会使用默认值，请先检查路径，避免意外对外监听。
+`./liveops` 读取**当前工作目录**下的 `config.yaml`。也可执行 `./liveops --config /opt/liveops/config.yaml`。修改后重启生效。即使显式指定的配置文件不存在，程序也会使用默认值，请先检查路径，避免意外对外监听。
 
 ```yaml
 host: 127.0.0.1
@@ -56,15 +56,15 @@ gpu: true
 
 ## systemd 服务
 
-在使用 systemd 的 Linux 主机上，先结束前台实例。将程序和配置放在固定、仅管理员可写的目录。当前 unit 未指定 `User=`，系统服务默认以 root 运行。安装会写入 `/etc/systemd/system/logview.service`，引用现有程序、工作目录和配置路径，不复制文件。
+在使用 systemd 的 Linux 主机上，先结束前台实例。将程序和配置放在固定、仅管理员可写的目录。当前 unit 未指定 `User=`，系统服务默认以 root 运行。安装会写入 `/etc/systemd/system/liveops.service`，引用现有程序、工作目录和配置路径，不复制文件。
 
 ```sh
-sudo ./logview install --config "$PWD/config.yaml"
-systemctl status logview
-journalctl -u logview -n 50 --no-pager
+sudo ./liveops install --config "$PWD/config.yaml"
+systemctl status liveops
+journalctl -u liveops -n 50 --no-pager
 ```
 
-安装时立即启动并设置开机自启。修改配置后执行 `sudo systemctl restart logview`。如需卸载，执行 `sudo ./logview uninstall`，程序会停止并禁用服务、移除 unit，保留配置和可执行文件。
+安装时立即启动并设置开机自启。修改配置后执行 `sudo systemctl restart liveops`。如需卸载，执行 `sudo ./liveops uninstall`，程序会停止并禁用服务、移除 unit，保留配置和可执行文件。
 
 ## 从源码构建
 
@@ -74,14 +74,14 @@ journalctl -u logview -n 50 --no-pager
 go test ./...
 go test -race ./...
 go vet ./...
-go build -o logview ./cmd/logview
+go build -o liveops ./cmd/liveops
 ```
 
 交叉编译 Linux 单文件产物：
 
 ```sh
 for arch in amd64 arm64; do
-  CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o "logview-linux-$arch" ./cmd/logview
+  CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o "liveops-linux-$arch" ./cmd/liveops
 done
 ```
 

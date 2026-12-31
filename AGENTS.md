@@ -1,4 +1,4 @@
-# Logview 协作指南
+# liveops 协作指南
 
 适用于整个仓库。开始前阅读 [README.md](README.md)，检查 `git status -sb` 和目标目录中的补充指令。保留用户已有改动，不要顺手重写无关文件。
 
@@ -6,7 +6,7 @@
 
 | 要改的行为 | 入口与职责 |
 | --- | --- |
-| 启动、参数、依赖组装 | `cmd/logview/main.go`：`run` 和 `install` |
+| 启动、参数、依赖组装 | `cmd/liveops/main.go`：`run` 和 `install` |
 | YAML 与默认值 | `internal/config/config.go`：`Defaults`、`Load`、`Validate` |
 | 日志来源与轮转 | `internal/logsource/logsource.go`：`Catalog.List`、`Catalog.Resolve`、`TailFile`、`FollowFileFromEnd` |
 | Docker Unix socket | `internal/dockersource/docker.go`：`Running`、`Tail`、`Follow` |

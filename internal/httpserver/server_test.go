@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"logview/internal/config"
-	"logview/internal/gpu"
-	"logview/internal/logsource"
+	"liveops/internal/config"
+	"liveops/internal/gpu"
+	"liveops/internal/logsource"
 )
 
 type fakeDocker struct {
