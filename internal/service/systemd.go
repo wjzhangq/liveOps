@@ -31,9 +31,6 @@ func (m Manager) Install(binary, configPath, workDir string) error {
 	if err := os.MkdirAll(filepath.Dir(m.path()), 0755); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(m.path()), 0755); err != nil {
-		return err
-	}
 	if err := os.WriteFile(m.path(), []byte(data), 0644); err != nil {
 		return err
 	}
@@ -63,7 +60,7 @@ func (m Manager) systemctl(args ...string) error {
 	return run("systemctl", args...)
 }
 func systemdEscape(value string) string {
-	return strings.NewReplacer("\\", "\\\\", " ", "\\x20", "\t", "\\x09", "\n", "\\n", "\"", "\\\"").Replace(value)
+	return strings.NewReplacer("\\", "\\\\", "%", "%%", " ", "\\x20", "\t", "\\x09", "\n", "\\n", "\"", "\\\"").Replace(value)
 }
 
 func run(name string, args ...string) error {

@@ -34,6 +34,23 @@ func TestInstallWritesUnitAndPreservesConfig(t *testing.T) {
 	}
 }
 
+func TestInstallEscapesSpecifiers(t *testing.T) {
+	unit := filepath.Join(t.TempDir(), "liveops.service")
+	manager := Manager{UnitPath: unit, Systemctl: func(...string) error { return nil }}
+	if err := manager.Install("/opt/100%/liveops", "/opt/100%/config.yaml", "/opt/100%h"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"WorkingDirectory=/opt/100%%h\n", "ExecStart=/opt/100%%/liveops --config /opt/100%%/config.yaml\n"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("unit missing %q:\n%s", want, data)
+		}
+	}
+}
+
 func TestInstallDoesNotEnableWhenDaemonReloadFails(t *testing.T) {
 	unit := filepath.Join(t.TempDir(), "liveops.service")
 	calls := 0
