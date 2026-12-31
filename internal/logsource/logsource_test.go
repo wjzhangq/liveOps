@@ -108,6 +108,101 @@ func TestFollowFileSurvivesTruncation(t *testing.T) {
 	}
 }
 
+func followLines(t *testing.T, path string) (<-chan string, context.CancelFunc, <-chan error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	lines := make(chan string, 16)
+	done := make(chan error, 1)
+	go func() {
+		done <- FollowFile(ctx, path, 5*time.Millisecond, func(line string) error { lines <- line; return nil })
+	}()
+	return lines, cancel, done
+}
+
+func appendFile(t *testing.T, path, text string) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func expectLine(t *testing.T, lines <-chan string, want string) {
+	t.Helper()
+	select {
+	case line := <-lines:
+		if line != want {
+			t.Fatalf("got %q, want %q", line, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for %q", want)
+	}
+}
+
+func TestFollowFileJoinsLineWrittenInChunks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	if err := os.WriteFile(path, []byte("ready\nhello "), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lines, cancel, done := followLines(t, path)
+	defer cancel()
+	expectLine(t, lines, "ready")
+	// Give the follower several polls at EOF with only the first chunk on disk.
+	time.Sleep(50 * time.Millisecond)
+	appendFile(t, path, "world\r\nnext\n")
+	expectLine(t, lines, "hello world")
+	expectLine(t, lines, "next")
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
+
+func TestFollowFileFlushesPartialLineOnTruncation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	if err := os.WriteFile(path, []byte("ready\nunfinished"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lines, cancel, done := followLines(t, path)
+	defer cancel()
+	expectLine(t, lines, "ready")
+	time.Sleep(30 * time.Millisecond)
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	expectLine(t, lines, "unfinished")
+	appendFile(t, path, "after\n")
+	expectLine(t, lines, "after")
+	cancel()
+	<-done
+}
+
+func TestFollowFileFlushesPartialLineOnRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	if err := os.WriteFile(path, []byte("ready\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lines, cancel, done := followLines(t, path)
+	defer cancel()
+	expectLine(t, lines, "ready")
+	appendFile(t, path, "tail of old")
+	time.Sleep(30 * time.Millisecond)
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("fresh\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expectLine(t, lines, "tail of old")
+	expectLine(t, lines, "fresh")
+	cancel()
+	<-done
+}
+
 func TestCatalogKeepsFilesWhenDockerUnavailable(t *testing.T) {
 	catalog := Catalog{Files: map[string]string{"z": "/z.log", "a": "/a.log"}, Docker: unavailableDocker{}}
 	items, err := catalog.List(context.Background(), true)
