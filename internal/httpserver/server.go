@@ -41,7 +41,8 @@ func New(cfg config.Config, docker DockerClient, collector *gpu.Collector) *Serv
 	s.mux.HandleFunc("GET /api/logs/tail", s.handleTail)
 	s.mux.HandleFunc("GET /api/logs/stream", s.handleStream)
 	s.mux.HandleFunc("GET /api/gpu", s.handleGPU)
-	s.mux.Handle("/", http.FileServer(http.FS(webFiles)))
+	s.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/web/", http.StatusFound) })
+	s.mux.Handle("GET /web/", http.FileServer(http.FS(webFiles)))
 	return s
 }
 func (s *Server) Handler() http.Handler { return s.mux }

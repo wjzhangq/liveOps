@@ -59,6 +59,19 @@ func TestJSONErrorSetsContentType(t *testing.T) {
 		t.Fatalf("unexpected body: %s", response.Body.String())
 	}
 }
+func TestRootRedirectsToWeb(t *testing.T) {
+	server := New(config.Defaults(), nil, nil)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/", nil))
+	if response.Code != http.StatusFound || response.Header().Get("Location") != "/web/" {
+		t.Fatalf("got %d %q", response.Code, response.Header().Get("Location"))
+	}
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/web/", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "<title>liveops</title>") {
+		t.Fatalf("unexpected /web/ response: %d", response.Code)
+	}
+}
 func TestHandleConfigReportsFeatureFlags(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.GPU = false
