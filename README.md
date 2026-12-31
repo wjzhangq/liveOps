@@ -23,7 +23,7 @@ printf '测试日志路径：%s/app.log\n' "$demo"
 
 ## 配置
 
-`./liveops` 读取**当前工作目录**下的 `config.yaml`。也可执行 `./liveops --config /opt/liveops/config.yaml`。修改后重启生效。即使显式指定的配置文件不存在，程序也会使用默认值，请先检查路径，避免意外对外监听。
+`./liveops` 读取**当前工作目录**下的 `config.yaml`。也可执行 `./liveops --config /opt/liveops/config.yaml`。修改后重启生效。`./liveops --version` 打印版本号后退出，不读取配置；发布产物显示标签名（如 `liveops v1.0.0`），自行构建未注入时显示 `liveops dev`。即使显式指定的配置文件不存在，程序也会使用默认值，请先检查路径，避免意外对外监听。
 
 ```yaml
 host: 127.0.0.1
@@ -77,12 +77,13 @@ go vet ./...
 go build -o liveops ./cmd/liveops
 ```
 
-交叉编译 Linux 单文件产物：
+交叉编译 Linux 单文件产物，`version` 可替换为要注入的版本号：
 
 ```sh
+version=dev
 for arch in amd64 arm64; do
-  CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o "liveops-linux-$arch" ./cmd/liveops
+  CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-X main.version=$version" -o "liveops-linux-$arch" ./cmd/liveops
 done
 ```
 
-推送匹配 `v*.*.*` 的标签（如 `v1.0.0`）会触发 [发布工作流](.github/workflows/release.yml)。测试和 `go vet` 通过后才构建并上传两个架构的文件。交叉编译成功不代表真实 Docker、GPU 或 systemd 已通过验收。开发约定见 [AGENTS.md](AGENTS.md)。
+每次推送和 Pull Request 会运行 [CI 工作流](.github/workflows/ci.yml)：`gofmt -l`、`go vet`、`go test -race` 和 `govulncheck`。推送匹配 `v*.*.*` 的标签（如 `v1.0.0`）会触发 [发布工作流](.github/workflows/release.yml)。测试和 `go vet` 通过后才构建两个架构的文件，以标签名注入版本号，并与 `SHA256SUMS` 一起上传。下载后可在同一目录执行 `sha256sum --ignore-missing -c SHA256SUMS` 校验。交叉编译成功不代表真实 Docker、GPU 或 systemd 已通过验收。开发约定见 [AGENTS.md](AGENTS.md)。
