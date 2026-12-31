@@ -11,7 +11,10 @@ import (
 
 const unitPath = "/etc/systemd/system/logview.service"
 
-type Manager struct{ UnitPath string }
+type Manager struct {
+	UnitPath  string
+	Systemctl func(...string) error
+}
 
 func (m Manager) path() string {
 	if m.UnitPath == "" {
@@ -25,26 +28,37 @@ func (m Manager) Install(binary, configPath, workDir string) error {
 		return errors.New("binary, config, and working directory must be absolute paths")
 	}
 	data := fmt.Sprintf("[Unit]\nDescription=Logview read-only server\nAfter=network.target docker.service\n\n[Service]\nType=simple\nWorkingDirectory=%s\nExecStart=%s --config %s\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n", systemdEscape(workDir), systemdEscape(binary), systemdEscape(configPath))
+	if err := os.MkdirAll(filepath.Dir(m.path()), 0755); err != nil {
+		return err
+	}
 	if err := os.WriteFile(m.path(), []byte(data), 0644); err != nil {
 		return err
 	}
-	if err := run("systemctl", "daemon-reload"); err != nil {
+	if err := m.systemctl("daemon-reload"); err != nil {
 		return err
 	}
-	if err := run("systemctl", "enable", "--now", "logview.service"); err != nil {
+	if err := m.systemctl("enable", "--now", "logview.service"); err != nil {
 		return err
 	}
 	return nil
 }
 
 func (m Manager) Uninstall() error {
-	_ = run("systemctl", "disable", "--now", "logview.service")
+	if err := m.systemctl("disable", "--now", "logview.service"); err != nil {
+		return err
+	}
 	if err := os.Remove(m.path()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return run("systemctl", "daemon-reload")
+	return m.systemctl("daemon-reload")
 }
 
+func (m Manager) systemctl(args ...string) error {
+	if m.Systemctl != nil {
+		return m.Systemctl(args...)
+	}
+	return run("systemctl", args...)
+}
 func systemdEscape(value string) string {
 	return strings.NewReplacer("\\", "\\\\", " ", "\\x20", "\t", "\\x09", "\n", "\\n", "\"", "\\\"").Replace(value)
 }
