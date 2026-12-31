@@ -27,6 +27,11 @@ func (m Manager) Install(binary, configPath, workDir string) error {
 	if !filepath.IsAbs(binary) || !filepath.IsAbs(configPath) || !filepath.IsAbs(workDir) {
 		return errors.New("binary, config, and working directory must be absolute paths")
 	}
+	for _, path := range []string{binary, configPath, workDir} {
+		if hiddenByPrivateTmp(path) {
+			return fmt.Errorf("%s is under /tmp or /var/tmp, which the service cannot see because of PrivateTmp=yes", path)
+		}
+	}
 	data := fmt.Sprintf("[Unit]\nDescription=liveops read-only server\nAfter=network.target docker.service\n\n[Service]\nType=simple\nWorkingDirectory=%s\nExecStart=%s --config %s\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=read-only\nPrivateTmp=yes\n\n[Install]\nWantedBy=multi-user.target\n", systemdEscape(workDir), systemdEscape(binary), systemdEscape(configPath))
 	if err := os.MkdirAll(filepath.Dir(m.path()), 0755); err != nil {
 		return err
@@ -59,6 +64,16 @@ func (m Manager) systemctl(args ...string) error {
 	}
 	return run("systemctl", args...)
 }
+func hiddenByPrivateTmp(path string) bool {
+	path = filepath.Clean(path)
+	for _, dir := range []string{"/tmp", "/var/tmp"} {
+		if path == dir || strings.HasPrefix(path, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func systemdEscape(value string) string {
 	return strings.NewReplacer("\\", "\\\\", "%", "%%", " ", "\\x20", "\t", "\\x09", "\n", "\\n", "\"", "\\\"").Replace(value)
 }
