@@ -133,6 +133,15 @@ func TestTailRejectsMalformedFrames(t *testing.T) {
 	}
 }
 
+func TestTailReportsDockerSystemErrorFrames(t *testing.T) {
+	for _, contentType := range []string{"application/vnd.docker.multiplexed-stream", "application/vnd.docker.raw-stream"} {
+		got, err := readTail(t, contentType, frame(3, "Error grabbing logs: boom")+frame(1, "after\n"))
+		if err == nil || !strings.Contains(err.Error(), "Error grabbing logs: boom") || got != "" {
+			t.Fatalf("%s: tail = %q, %v", contentType, got, err)
+		}
+	}
+}
+
 func TestFollowRequestsNoHistory(t *testing.T) {
 	client := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("follow") != "1" || r.URL.Query().Get("tail") != "0" {
