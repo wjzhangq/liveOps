@@ -75,6 +75,32 @@ func TestTailFileMatchesFullScanAcrossBlocks(t *testing.T) {
 	}
 }
 
+// shrinkingReader reports size bytes but returns only the first `short` bytes
+// of any read below offset `cut`, as if the file was truncated mid-scan.
+type shrinkingReader struct {
+	data []byte
+	cut  int64
+}
+
+func (s shrinkingReader) ReadAt(p []byte, off int64) (int, error) {
+	if off >= s.cut {
+		return copy(p, s.data[off:]), nil
+	}
+	return copy(p, s.data[off:s.cut]), io.EOF
+}
+
+func TestTailStartIgnoresStaleBytesOnShortRead(t *testing.T) {
+	data := []byte(strings.Repeat("a\n", tailBlockSize))
+	reader := shrinkingReader{data: data, cut: int64(len(data)) - tailBlockSize - 10}
+	start, err := tailStart(reader, int64(len(data)), tailBlockSize/2+20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start != 0 {
+		t.Fatalf("tailStart() = %d, want 0 after short read", start)
+	}
+}
+
 func TestTailFileEmptyFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "empty.log")
 	if err := os.WriteFile(path, nil, 0600); err != nil {

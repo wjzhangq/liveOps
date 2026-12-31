@@ -130,8 +130,14 @@ func tailStart(file io.ReaderAt, size int64, limit int) (int64, error) {
 		}
 		pos -= n
 		chunk := block[:n]
-		if _, err := file.ReadAt(chunk, pos); err != nil && !errors.Is(err, io.EOF) {
+		read, err := file.ReadAt(chunk, pos)
+		if err != nil && !errors.Is(err, io.EOF) {
 			return 0, err
+		}
+		if read < len(chunk) {
+			// The file shrank during the scan; reading from the start stays
+			// correct because the caller keeps only the last limit lines.
+			return 0, nil
 		}
 		for i := len(chunk); ; {
 			i = bytes.LastIndexByte(chunk[:i], '\n')
