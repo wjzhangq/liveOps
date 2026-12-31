@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"liveops/internal/config"
@@ -55,18 +58,60 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	var docker *dockersource.Client
 	if cfg.Log.DockerLog {
 		docker = dockersource.New(defaultDockerSocket())
 	}
 	collector := gpu.NewCollector(gpu.ExecRunner{}, time.Second)
 	if cfg.GPU {
-		collector.Start(context.Background())
+		collector.Start(ctx)
 	}
-	server := httpserver.New(cfg, docker, collector)
 	address := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
 	log.Printf("liveops listening on %s", address)
-	return http.ListenAndServe(address, server.Handler())
+	err = serve(ctx, newHTTPServer(ctx, address, httpserver.New(cfg, docker, collector).Handler()), listener)
+	if err == nil {
+		log.Print("liveops stopped")
+	}
+	return err
+}
+
+const shutdownTimeout = 5 * time.Second
+
+// Request contexts derive from ctx so open SSE streams end on shutdown;
+// Shutdown alone waits for them indefinitely.
+func newHTTPServer(ctx context.Context, address string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              address,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+}
+
+func serve(ctx context.Context, server *http.Server, listener net.Listener) error {
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		_ = server.Close()
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 func install(args []string) error {
