@@ -31,6 +31,9 @@ func (m Manager) Install(binary, configPath, workDir string) error {
 	if err := os.MkdirAll(filepath.Dir(m.path()), 0755); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(m.path()), 0755); err != nil {
+		return err
+	}
 	if err := os.WriteFile(m.path(), []byte(data), 0644); err != nil {
 		return err
 	}

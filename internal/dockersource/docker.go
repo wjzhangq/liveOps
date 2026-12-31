@@ -50,6 +50,9 @@ func (c *Client) request(ctx context.Context, method, path string) (*http.Respon
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		return nil, fmt.Errorf("Docker API returned %s: %s", response.Status, strings.TrimSpace(string(body)))
 	}
+	if response.Body == nil {
+		return nil, errors.New("Docker API returned an empty response body")
+	}
 	return response, nil
 }
 
