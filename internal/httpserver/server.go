@@ -23,19 +23,23 @@ type DockerClient = logsource.DockerClient
 const (
 	maxConcurrentStreams = 64
 	streamHeartbeat      = 20 * time.Second
+	// A switching or reconnecting browser opens its new stream before the
+	// server notices the old one closed, so a full cap waits briefly.
+	streamSlotWait = 2 * time.Second
 )
 
 type Server struct {
-	config    config.Config
-	gpu       *gpu.Collector
-	logs      logsource.Catalog
-	mux       *http.ServeMux
-	streams   chan struct{}
-	heartbeat time.Duration
+	config     config.Config
+	gpu        *gpu.Collector
+	logs       logsource.Catalog
+	mux        *http.ServeMux
+	streams    chan struct{}
+	heartbeat  time.Duration
+	streamWait time.Duration
 }
 
 func New(cfg config.Config, docker DockerClient, collector *gpu.Collector) *Server {
-	s := &Server{config: cfg, gpu: collector, logs: logsource.Catalog{Files: cfg.Log.Files, Docker: docker}, mux: http.NewServeMux(), streams: make(chan struct{}, maxConcurrentStreams), heartbeat: streamHeartbeat}
+	s := &Server{config: cfg, gpu: collector, logs: logsource.Catalog{Files: cfg.Log.Files, Docker: docker}, mux: http.NewServeMux(), streams: make(chan struct{}, maxConcurrentStreams), heartbeat: streamHeartbeat, streamWait: streamSlotWait}
 	s.mux.HandleFunc("GET /api/config", s.handleConfig)
 	s.mux.HandleFunc("GET /api/sources", s.handleSources)
 	s.mux.HandleFunc("GET /api/logs/tail", s.handleTail)
@@ -110,13 +114,11 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "unknown log source")
 		return
 	}
-	select {
-	case s.streams <- struct{}{}:
-		defer func() { <-s.streams }()
-	default:
+	if !s.acquireStream(r.Context()) {
 		writeJSONError(w, http.StatusServiceUnavailable, "too many concurrent log streams")
 		return
 	}
+	defer func() { <-s.streams }()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -170,6 +172,23 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+	}
+}
+func (s *Server) acquireStream(ctx context.Context) bool {
+	select {
+	case s.streams <- struct{}{}:
+		return true
+	default:
+	}
+	timer := time.NewTimer(s.streamWait)
+	defer timer.Stop()
+	select {
+	case s.streams <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
 	}
 }
 func (s *Server) handleGPU(w http.ResponseWriter, _ *http.Request) {

@@ -225,6 +225,7 @@ func TestStreamRejectsConnectionsBeyondLimit(t *testing.T) {
 	}
 	server, httpServer := fileStreamServer(t, path)
 	server.streams = make(chan struct{}, 1)
+	server.streamWait = 100 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	firstCtx, closeFirst := context.WithCancel(ctx)
@@ -235,16 +236,23 @@ func TestStreamRejectsConnectionsBeyondLimit(t *testing.T) {
 		t.Fatalf("got %d %q", second.StatusCode, second.Header.Get("Content-Type"))
 	}
 	closeFirst()
-	for {
-		third := openStream(t, ctx, httpServer.URL)
-		if third.StatusCode == http.StatusOK {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("stream slot was not released, last status %d", third.StatusCode)
-		case <-time.After(10 * time.Millisecond):
-		}
+	if third := openStream(t, ctx, httpServer.URL); third.StatusCode != http.StatusOK {
+		t.Fatalf("replacement stream got %d after the previous one closed", third.StatusCode)
+	}
+}
+func TestStreamWaitsBrieflyForReleasedSlot(t *testing.T) {
+	path := t.TempDir() + "/app.log"
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	server, httpServer := fileStreamServer(t, path)
+	server.streams = make(chan struct{}, 1)
+	server.streams <- struct{}{}
+	time.AfterFunc(50*time.Millisecond, func() { <-server.streams })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if response := openStream(t, ctx, httpServer.URL); response.StatusCode != http.StatusOK {
+		t.Fatalf("replacement stream got %d while the previous slot was being released", response.StatusCode)
 	}
 }
 func TestScanStreamStopsOnCanceledContext(t *testing.T) {
