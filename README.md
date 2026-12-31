@@ -1,41 +1,88 @@
-# Logview
+# liveops
 
-Logview is a single-host, read-only web interface for configured file logs, running Docker containers, and NVIDIA / Intel GPU status. The UI is embedded in the Go executable.
+liveops 是一个 Linux 单机只读 Web 工具，用于跟踪本机文件和 Docker 容器日志、查看 GPU 状态。网页随 Go 程序一起打包，运行时无需安装 Go、Node.js 或独立 Web 服务器。
 
-## Run
+> **默认监听 `0.0.0.0:8080`，没有登录认证或内置 TLS。** 能连接到服务的人就能查看日志。请限制防火墙来源，或像下面的示例一样只监听本机，通过 SSH 隧道远程访问。
+
+## 快速试用：只看文件日志
+
+在 Linux 上运行 `uname -m`，从项目的 GitHub Releases 选择对应文件：`x86_64` 对应 `liveops-linux-amd64`，`aarch64` 对应 `liveops-linux-arm64`。将下载的文件重命名为 `liveops`，在该目录执行：
 
 ```sh
-./logview --config config.yaml
+chmod +x ./liveops
+demo=$(mktemp -d)
+printf 'first line\n' > "$demo/app.log"
+printf 'host: 127.0.0.1\nlog:\n  app: "%s/app.log"\n  docker_log: false\ngpu: false\n' "$demo" > "$demo/config.yaml"
+printf '测试日志路径：%s/app.log\n' "$demo"
+./liveops --config "$demo/config.yaml"
 ```
 
-The default configuration binds to `0.0.0.0:8080`. There is no authentication. Restrict access with a firewall or bind to `127.0.0.1` and use an SSH tunnel on untrusted networks. Docker socket access is highly privileged; run only in a trusted environment.
+打开 `http://127.0.0.1:8080/web/`，在 `app` 标签下应看到 `first line`。在另一个终端用启动时打印的实际路径执行 `printf 'second line\n' >> /实际路径/app.log`，检查新行是否出现。按 `Ctrl+C` 停止服务。
 
-Example configuration:
+如果程序运行在远程服务器上，在本地执行 `ssh -N -L 18080:127.0.0.1:8080 用户名@服务器`，然后访问 `http://127.0.0.1:18080/web/`。
+
+## 配置
+
+`./liveops` 读取**当前工作目录**下的 `config.yaml`。也可执行 `./liveops --config /opt/liveops/config.yaml`。修改后重启生效。即使显式指定的配置文件不存在，程序也会使用默认值，请先检查路径，避免意外对外监听。
 
 ```yaml
-host: 0.0.0.0
+host: 127.0.0.1
 port: 8080
 last_log: 100
 log:
-  file1: /var/log/nginx/access.log
+  access: /var/log/nginx/access.log
+  error: /var/log/nginx/error.log
   docker_log: true
 gpu: true
 ```
 
-Every log file path must be absolute and is allowlisted by its YAML key. If the file is absent, defaults are used. `DOCKER_HOST=unix:///path/to/docker.sock` overrides the default Docker socket path. GPU collection runs `nvidia-smi` and `xpu-smi` once per second; browser refresh settings change only that browser's display polling.
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `host` | `0.0.0.0` | 监听地址；示例改为仅本机 |
+| `port` | `8080` | 指定 1–65535 的端口 |
+| `last_log` | `100` | 首次加载和页面保留的行数，建议设置为 1–10000 |
+| `log.<别名>` | 无 | 标签名对应可读文件的绝对路径，也支持 `log.files.<别名>`；不要重复定义同一别名 |
+| `log.docker_log` | `true` | 是否枚举本机运行中的 Docker 容器 |
+| `gpu` | `true` | 是否启动共享采集器；关闭后 `/api/gpu` 返回 404 |
 
-## systemd
+`docker_log` 位于 `log` 下，`gpu` 位于顶层。`files` 和 `docker_log` 是 `log` 下的保留键。只配置允许所有访问者查看的日志，避免包含密钥、个人信息或可被其他用户替换的路径。
 
-Run `sudo ./logview install [--config /absolute/path/config.yaml]` from the intended working directory. The unit uses the current executable and working directory; keep both paths stable after installation. `sudo ./logview uninstall` disables the service and removes its unit while preserving configuration.
+## 使用与排查
 
-## Build and tests
+- **文件日志**：切换标签时先加载最近几行，再通过 SSE 接收新增内容。程序轮询同名文件以跟踪轮转。快速截断后立即写回、加载与订阅间隙或断线期间可能漏行；回看时旧行仍可能被移出。需要完整记录时请查原始日志。
+- **Docker**：运行账户需能访问 `/var/run/docker.sock`。该权限通常等同于主机管理员权限，不要为方便而向所有用户开放套接字。当前版本不支持 `application/vnd.docker.raw-stream`，因此容器可列出但日志可能无法读取；重新订阅也可能重复历史行。没有 Docker 时请设置 `log.docker_log: false`。
+- **GPU**：按硬件安装对应驱动及 `nvidia-smi` 或 `xpu-smi`，确保运行账户能执行。页面显示型号、利用率、显存用量和总量、温度及功耗，不支持的指标显示 `—`。服务端启动后立即采集，目标周期为 1 秒，慢命令会延迟更新。浏览器可选择 1、2、5、10 秒读取共享快照，不改变采集周期。Intel 当前仅查询设备 `0`，命令及输出格式需在目标主机验证。
+- **页面无数据**：检查 `GET /api/config` 的开关、`GET /api/sources` 的来源及告警、`GET /api/gpu` 的 `errors` 和 `updated_at`。若没有文件来源且 Docker 不可用，来源请求失败可能中断页面初始化。通过反向代理时请同时转发 `/web/` 和 `/api/`，对 `/api/logs/stream` 关闭响应缓冲。
+
+## systemd 服务
+
+在使用 systemd 的 Linux 主机上，先结束前台实例。将程序和配置放在固定、仅管理员可写的目录。当前 unit 未指定 `User=`，系统服务默认以 root 运行。安装会写入 `/etc/systemd/system/liveops.service`，引用现有程序、工作目录和配置路径，不复制文件。
+
+```sh
+sudo ./liveops install --config "$PWD/config.yaml"
+systemctl status liveops
+journalctl -u liveops -n 50 --no-pager
+```
+
+安装时立即启动并设置开机自启。修改配置后执行 `sudo systemctl restart liveops`。如需卸载，执行 `sudo ./liveops uninstall`，程序会停止并禁用服务、移除 unit，保留配置和可执行文件。
+
+## 从源码构建
+
+使用 Go 1.23 或兼容的更新版本，在仓库根目录执行：
 
 ```sh
 go test ./...
 go test -race ./...
 go vet ./...
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o logview-linux-amd64 ./cmd/logview
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o logview-linux-arm64 ./cmd/logview
+go build -o liveops ./cmd/liveops
 ```
 
-Pushing a `vX.Y.Z` tag runs tests and vet first, then builds and publishes both Linux binaries to a GitHub Release.
+交叉编译 Linux 单文件产物：
+
+```sh
+for arch in amd64 arm64; do
+  CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o "liveops-linux-$arch" ./cmd/liveops
+done
+```
+
+推送匹配 `v*.*.*` 的标签（如 `v1.0.0`）会触发 [发布工作流](.github/workflows/release.yml)。测试和 `go vet` 通过后才构建并上传两个架构的文件。交叉编译成功不代表真实 Docker、GPU 或 systemd 已通过验收。开发约定见 [AGENTS.md](AGENTS.md)。

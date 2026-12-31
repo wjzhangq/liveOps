@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"logview/internal/logsource"
+	"liveops/internal/logsource"
 )
 
 type Client struct {

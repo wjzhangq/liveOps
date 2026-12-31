@@ -1,4 +1,4 @@
-module logview
+module liveops
 
 go 1.23
 

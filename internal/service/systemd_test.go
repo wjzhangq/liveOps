@@ -9,14 +9,14 @@ import (
 )
 
 func TestInstallWritesUnitAndPreservesConfig(t *testing.T) {
-	unit := filepath.Join(t.TempDir(), "etc", "logview.service")
+	unit := filepath.Join(t.TempDir(), "etc", "liveops.service")
 	config := filepath.Join(t.TempDir(), "config file.yaml")
 	if err := os.WriteFile(config, []byte("port: 8080\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
 	manager := Manager{UnitPath: unit, Systemctl: func(args ...string) error { calls++; return nil }}
-	if err := manager.Install("/usr/local/bin/logview", config, "/opt/logview"); err != nil {
+	if err := manager.Install("/usr/local/bin/liveops", config, "/opt/liveops"); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 2 {
@@ -26,7 +26,7 @@ func TestInstallWritesUnitAndPreservesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "WorkingDirectory=/opt/logview") || !strings.Contains(string(data), "config\\x20file.yaml") {
+	if !strings.Contains(string(data), "WorkingDirectory=/opt/liveops") || !strings.Contains(string(data), "config\\x20file.yaml") {
 		t.Fatalf("unexpected unit: %s", data)
 	}
 	if _, err := os.Stat(config); err != nil {
@@ -35,10 +35,10 @@ func TestInstallWritesUnitAndPreservesConfig(t *testing.T) {
 }
 
 func TestInstallDoesNotEnableWhenDaemonReloadFails(t *testing.T) {
-	unit := filepath.Join(t.TempDir(), "logview.service")
+	unit := filepath.Join(t.TempDir(), "liveops.service")
 	calls := 0
 	manager := Manager{UnitPath: unit, Systemctl: func(...string) error { calls++; return errors.New("daemon reload failed") }}
-	if err := manager.Install("/usr/local/bin/logview", "/etc/logview.yaml", "/opt/logview"); err == nil {
+	if err := manager.Install("/usr/local/bin/liveops", "/etc/liveops.yaml", "/opt/liveops"); err == nil {
 		t.Fatal("expected error")
 	}
 	if calls != 1 {
@@ -47,7 +47,7 @@ func TestInstallDoesNotEnableWhenDaemonReloadFails(t *testing.T) {
 }
 
 func TestUninstallPreservesUnitWhenDisableFails(t *testing.T) {
-	unit := filepath.Join(t.TempDir(), "logview.service")
+	unit := filepath.Join(t.TempDir(), "liveops.service")
 	config := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(unit, []byte("unit"), 0600); err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestUninstallPreservesUnitWhenDisableFails(t *testing.T) {
 }
 
 func TestUninstallRemovesUnitAfterSuccessfulDisable(t *testing.T) {
-	unit := filepath.Join(t.TempDir(), "logview.service")
+	unit := filepath.Join(t.TempDir(), "liveops.service")
 	if err := os.WriteFile(unit, []byte("unit"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestUninstallRemovesUnitAfterSuccessfulDisable(t *testing.T) {
 }
 
 func TestInstallRequiresAbsolutePaths(t *testing.T) {
-	if err := (Manager{UnitPath: filepath.Join(t.TempDir(), "unit")}).Install("relative", "/etc/logview/config.yaml", "/"); err == nil {
+	if err := (Manager{UnitPath: filepath.Join(t.TempDir(), "unit")}).Install("relative", "/etc/liveops/config.yaml", "/"); err == nil {
 		t.Fatal("expected relative path rejection")
 	}
 }
