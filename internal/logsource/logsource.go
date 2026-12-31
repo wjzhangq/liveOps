@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,26 +19,29 @@ type Source struct {
 	Kind string `json:"kind"`
 	Path string `json:"-"`
 }
-
 type Catalog struct {
 	Files  map[string]string
 	Docker DockerClient
 }
-
 type Container struct {
 	ID   string
 	Name string
 }
-
 type DockerClient interface {
 	Running(context.Context) ([]Container, error)
 	Follow(context.Context, string) (io.ReadCloser, error)
+	Tail(context.Context, string, int) (io.ReadCloser, error)
 }
 
 func (c Catalog) List(ctx context.Context, dockerEnabled bool) ([]Source, error) {
 	items := make([]Source, 0, len(c.Files))
-	for alias, path := range c.Files {
-		items = append(items, Source{ID: "file:" + alias, Name: alias, Kind: "file", Path: path})
+	aliases := make([]string, 0, len(c.Files))
+	for alias := range c.Files {
+		aliases = append(aliases, alias)
+	}
+	sort.Strings(aliases)
+	for _, alias := range aliases {
+		items = append(items, Source{ID: "file:" + alias, Name: alias, Kind: "file", Path: c.Files[alias]})
 	}
 	if !dockerEnabled || c.Docker == nil {
 		return items, nil
@@ -50,12 +54,10 @@ func (c Catalog) List(ctx context.Context, dockerEnabled bool) ([]Source, error)
 		return nil, fmt.Errorf("list Docker containers: %w", err)
 	}
 	for _, container := range containers {
-		name := strings.TrimPrefix(container.Name, "/")
-		items = append(items, Source{ID: "docker:" + container.ID, Name: name, Kind: "docker"})
+		items = append(items, Source{ID: "docker:" + container.ID, Name: strings.TrimPrefix(container.Name, "/"), Kind: "docker"})
 	}
 	return items, nil
 }
-
 func (c Catalog) Resolve(ctx context.Context, id string, dockerEnabled bool) (Source, error) {
 	items, listErr := c.List(ctx, dockerEnabled)
 	for _, item := range items {
@@ -68,8 +70,10 @@ func (c Catalog) Resolve(ctx context.Context, id string, dockerEnabled bool) (So
 	}
 	return Source{}, errors.New("unknown log source")
 }
-
 func TailFile(path string, limit int) ([]string, error) {
+	if limit < 1 {
+		return []string{}, nil
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -91,21 +95,51 @@ func TailFile(path string, limit int) ([]string, error) {
 }
 
 func FollowFile(ctx context.Context, path string, poll time.Duration, emit func(string) error) error {
+	return followFile(ctx, path, poll, false, emit)
+}
+
+func FollowFileFromEnd(ctx context.Context, path string, poll time.Duration, emit func(string) error) error {
+	return followFile(ctx, path, poll, true, emit)
+}
+
+func followFile(ctx context.Context, path string, poll time.Duration, fromEnd bool, emit func(string) error) error {
 	if poll <= 0 {
 		poll = 200 * time.Millisecond
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+	if fromEnd {
+		info, statErr := file.Stat()
+		if statErr != nil {
+			return statErr
+		}
+		if _, err := file.Seek(info.Size(), io.SeekStart); err != nil {
+			return err
+		}
+	}
 	reader := bufio.NewReader(file)
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	var offset int64
+	if fromEnd {
+		info, _ := file.Stat()
+		offset = info.Size()
+	}
 	for {
 		line, readErr := reader.ReadString('\n')
-		if readErr == nil {
+		if len(line) > 0 {
+			offset += int64(len(line))
 			if err := emit(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")); err != nil {
 				return err
 			}
+		}
+		if readErr == nil {
 			continue
 		}
 		if !errors.Is(readErr, io.EOF) {
@@ -114,31 +148,31 @@ func FollowFile(ctx context.Context, path string, poll time.Duration, emit func(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(poll):
+		case <-ticker.C:
 		}
 		current, statErr := file.Stat()
 		if statErr != nil {
 			return statErr
 		}
-		pathInfo, pathErr := os.Stat(path)
-		if pathErr == nil && (!os.SameFile(current, pathInfo) || pathInfo.Size() < current.Size()) {
-			if pathInfo.Size() < current.Size() && os.SameFile(current, pathInfo) {
-				if _, err := file.Seek(0, io.SeekStart); err != nil {
-					return err
-				}
-				reader.Reset(file)
-				continue
+		if current.Size() < offset {
+			if _, err := file.Seek(0, io.SeekStart); err != nil {
+				return err
 			}
-			newFile, err := os.Open(path)
-			if err != nil {
+			reader.Reset(file)
+			offset = 0
+			continue
+		}
+		pathInfo, pathErr := os.Stat(path)
+		if pathErr == nil && !os.SameFile(current, pathInfo) {
+			newFile, openErr := os.Open(path)
+			if openErr != nil {
 				continue
 			}
 			_ = file.Close()
 			file = newFile
 			reader.Reset(file)
-		}
-		if _, err := reader.Peek(1); err != nil && !errors.Is(err, io.EOF) {
-			return err
+			offset = 0
+			continue
 		}
 	}
 }
@@ -155,7 +189,6 @@ func NewRing(limit int) *Ring {
 	}
 	return &Ring{limit: limit, lines: make([]string, 0, limit)}
 }
-
 func (r *Ring) Add(line string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -166,7 +199,6 @@ func (r *Ring) Add(line string) {
 	}
 	r.lines = append(r.lines, line)
 }
-
 func (r *Ring) Snapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

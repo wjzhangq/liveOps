@@ -19,6 +19,10 @@ func TestRingKeepsNewestLines(t *testing.T) {
 	if len(got) != 3 || got[0] != "two" || got[2] != "four" {
 		t.Fatalf("unexpected ring snapshot: %#v", got)
 	}
+	got[0] = "changed"
+	if ring.Snapshot()[0] != "two" {
+		t.Fatal("Snapshot exposed mutable ring state")
+	}
 }
 
 func TestTailFileReturnsLastLines(t *testing.T) {
@@ -65,9 +69,63 @@ func TestFollowFileTracksRenameRotation(t *testing.T) {
 		t.Fatal("rotated file was not followed")
 	}
 	cancel()
-	if err := <-done; err == nil || err == io.EOF {
+	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
+}
+
+func TestFollowFileSurvivesTruncation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	if err := os.WriteFile(path, []byte("old line\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lines := make(chan string, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- FollowFile(ctx, path, 10*time.Millisecond, func(line string) error { lines <- line; return nil })
+	}()
+	<-lines
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if err := os.WriteFile(path, []byte("new line\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case line := <-lines:
+		if line != "new line" {
+			t.Fatalf("got %q", line)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("truncated file was not followed")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
+
+func TestCatalogKeepsFilesWhenDockerUnavailable(t *testing.T) {
+	catalog := Catalog{Files: map[string]string{"z": "/z.log", "a": "/a.log"}, Docker: unavailableDocker{}}
+	items, err := catalog.List(context.Background(), true)
+	if err == nil || len(items) != 2 || items[0].Name != "a" || items[1].Name != "z" {
+		t.Fatalf("List() = %#v, %v", items, err)
+	}
+}
+
+type unavailableDocker struct{}
+
+func (unavailableDocker) Running(context.Context) ([]Container, error) {
+	return nil, errors.New("not available")
+}
+func (unavailableDocker) Follow(context.Context, string) (io.ReadCloser, error) {
+	return nil, errors.New("not available")
+}
+func (unavailableDocker) Tail(context.Context, string, int) (io.ReadCloser, error) {
+	return nil, errors.New("not available")
 }
 
 func TestCatalogDoesNotExposeUnconfiguredFiles(t *testing.T) {

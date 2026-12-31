@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,8 +17,9 @@ import (
 )
 
 type Client struct {
-	Socket string
-	Client *http.Client
+	Socket  string
+	Client  *http.Client
+	BaseURL string
 }
 
 func New(socket string) *Client {
@@ -27,8 +29,15 @@ func New(socket string) *Client {
 	return &Client{Socket: socket, Client: &http.Client{Transport: transport, Timeout: 0}}
 }
 
+func (c *Client) baseURL() string {
+	if c.BaseURL != "" {
+		return strings.TrimRight(c.BaseURL, "/")
+	}
+	return "http://docker"
+}
+
 func (c *Client) request(ctx context.Context, method, path string) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, method, "http://docker"+path, nil)
+	request, err := http.NewRequestWithContext(ctx, method, c.baseURL()+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -69,15 +78,31 @@ func (c *Client) Running(ctx context.Context) ([]logsource.Container, error) {
 }
 
 func (c *Client) Follow(ctx context.Context, id string) (io.ReadCloser, error) {
+	return c.logs(ctx, id, 0, true)
+}
+func (c *Client) Tail(ctx context.Context, id string, limit int) (io.ReadCloser, error) {
+	return c.logs(ctx, id, limit, false)
+}
+func (c *Client) logs(ctx context.Context, id string, limit int, follow bool) (io.ReadCloser, error) {
 	if strings.ContainsAny(id, "/?#\r\n") {
 		return nil, errors.New("invalid container ID")
 	}
-	path := "/containers/" + url.PathEscape(id) + "/logs?follow=1&stdout=1&stderr=1&timestamps=0&tail=0"
-	response, err := c.request(ctx, http.MethodGet, path)
+	if strings.TrimSpace(id) == "" || len(id) > 128 {
+		return nil, errors.New("invalid container ID")
+	}
+	if limit < 1 {
+		limit = 100
+	}
+	query := url.Values{"stdout": {"1"}, "stderr": {"1"}, "timestamps": {"0"}, "tail": {strconv.Itoa(limit)}}
+	if follow {
+		query.Set("follow", "1")
+	}
+	response, err := c.request(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/logs?"+query.Encode())
 	if err != nil {
 		return nil, err
 	}
 	if strings.Contains(response.Header.Get("Content-Type"), "application/vnd.docker.raw-stream") {
+		_ = response.Body.Close()
 		return nil, errors.New("Docker raw stream framing is not supported")
 	}
 	return &cancelReadCloser{ReadCloser: response.Body, cancel: func() { _ = response.Body.Close() }}, nil
@@ -89,7 +114,6 @@ type cancelReadCloser struct {
 }
 
 func (c *cancelReadCloser) Close() error { c.cancel(); return c.ReadCloser.Close() }
-
 func Probe(socket string) error {
 	client := New(socket)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
