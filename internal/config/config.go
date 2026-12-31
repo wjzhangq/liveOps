@@ -62,6 +62,17 @@ func Load(path string) (Config, error) {
 		cfg.GPU = *raw.GPU
 	}
 	if raw.Log != nil {
+		addFile := func(alias string, rawPath any) error {
+			filePath, ok := rawPath.(string)
+			if !ok {
+				return fmt.Errorf("file log %q path must be a string", alias)
+			}
+			if _, exists := cfg.Log.Files[alias]; exists {
+				return fmt.Errorf("duplicate file log alias %q: define it in log or log.files, not both", alias)
+			}
+			cfg.Log.Files[alias] = filePath
+			return nil
+		}
 		for key, value := range raw.Log {
 			if key == "docker_log" {
 				boolean, ok := value.(bool)
@@ -77,19 +88,15 @@ func Load(path string) (Config, error) {
 					return Config{}, errors.New("log.files must be a map of aliases to absolute paths")
 				}
 				for alias, rawPath := range files {
-					filePath, ok := rawPath.(string)
-					if !ok {
-						return Config{}, fmt.Errorf("file log %q path must be a string", alias)
+					if err := addFile(alias, rawPath); err != nil {
+						return Config{}, err
 					}
-					cfg.Log.Files[alias] = filePath
 				}
 				continue
 			}
-			filePath, ok := value.(string)
-			if !ok {
-				return Config{}, fmt.Errorf("file log %q path must be a string", key)
+			if err := addFile(key, value); err != nil {
+				return Config{}, err
 			}
-			cfg.Log.Files[key] = filePath
 		}
 	}
 	var extra any
