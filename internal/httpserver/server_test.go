@@ -1,10 +1,12 @@
 package httpserver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -140,6 +142,96 @@ func TestDockerTailTruncatesOverlongLine(t *testing.T) {
 	}
 	if body.Lines[0] != strings.Repeat("x", logsource.MaxLineBytes)+logsource.TruncatedMarker || body.Lines[1] != "after" {
 		t.Fatalf("long line not truncated: %d bytes", len(body.Lines[0]))
+	}
+}
+func fileStreamServer(t *testing.T, path string) (*Server, *httptest.Server) {
+	t.Helper()
+	cfg := config.Defaults()
+	cfg.Log.Files = map[string]string{"app": path}
+	server := New(cfg, nil, nil)
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+	return server, httpServer
+}
+func openStream(t *testing.T, ctx context.Context, url string) *http.Response {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, "GET", url+"/api/logs/stream?source=file:app", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = response.Body.Close() })
+	return response
+}
+func readUntil(t *testing.T, reader *bufio.Reader, want string) {
+	t.Helper()
+	var seen strings.Builder
+	for {
+		line, err := reader.ReadString('\n')
+		seen.WriteString(line)
+		if strings.TrimRight(line, "\n") == want {
+			return
+		}
+		if err != nil {
+			t.Fatalf("stream ended before %q: %v\n%s", want, err, seen.String())
+		}
+	}
+}
+func TestStreamSendsHeartbeat(t *testing.T) {
+	path := t.TempDir() + "/app.log"
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	server, httpServer := fileStreamServer(t, path)
+	server.heartbeat = 20 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	response := openStream(t, ctx, httpServer.URL)
+	readUntil(t, bufio.NewReader(response.Body), ": ping")
+}
+func TestStreamReportsMissingFileAsFailureEvent(t *testing.T) {
+	_, httpServer := fileStreamServer(t, t.TempDir()+"/missing.log")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	response := openStream(t, ctx, httpServer.URL)
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "event: failure\ndata: ") || strings.Contains(string(body), "event: error") {
+		t.Fatalf("unexpected stream: %s", body)
+	}
+}
+func TestStreamRejectsConnectionsBeyondLimit(t *testing.T) {
+	path := t.TempDir() + "/app.log"
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	server, httpServer := fileStreamServer(t, path)
+	server.streams = make(chan struct{}, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	firstCtx, closeFirst := context.WithCancel(ctx)
+	first := openStream(t, firstCtx, httpServer.URL)
+	readUntil(t, bufio.NewReader(first.Body), ": connected")
+	second := openStream(t, ctx, httpServer.URL)
+	if second.StatusCode != http.StatusServiceUnavailable || second.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("got %d %q", second.StatusCode, second.Header.Get("Content-Type"))
+	}
+	closeFirst()
+	for {
+		third := openStream(t, ctx, httpServer.URL)
+		if third.StatusCode == http.StatusOK {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("stream slot was not released, last status %d", third.StatusCode)
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 func TestScanStreamStopsOnCanceledContext(t *testing.T) {
