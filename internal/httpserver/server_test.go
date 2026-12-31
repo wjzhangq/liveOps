@@ -46,6 +46,17 @@ func TestHandleTailRequiresSource(t *testing.T) {
 		t.Fatalf("got status %d", response.Code)
 	}
 }
+func TestJSONErrorSetsContentType(t *testing.T) {
+	server := New(config.Defaults(), nil, nil)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/api/logs/tail?source=file:unknown", nil))
+	if got := response.Result().Header.Get("Content-Type"); got != "application/json" {
+		t.Fatalf("got Content-Type %q", got)
+	}
+	if !strings.Contains(response.Body.String(), `"error"`) {
+		t.Fatalf("unexpected body: %s", response.Body.String())
+	}
+}
 func TestHandleConfigReportsFeatureFlags(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.GPU = false
