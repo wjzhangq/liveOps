@@ -86,19 +86,86 @@ func TailFile(path string, limit int) ([]string, error) {
 		return nil, err
 	}
 	defer file.Close()
-	lines := make([]string, 0, limit)
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSuffix(scanner.Text(), "\r")
-		if len(lines) == limit {
-			copy(lines, lines[1:])
-			lines[len(lines)-1] = line
-		} else {
-			lines = append(lines, line)
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	start, err := tailStart(file, size, limit)
+	if err != nil {
+		return nil, err
+	}
+	ring := NewRing(limit)
+	if err := ScanLines(io.NewSectionReader(file, start, size-start), func(line string) error {
+		ring.Add(line)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return ring.Snapshot(), nil
+}
+
+const tailBlockSize = 64 * 1024
+
+// tailStart scans backwards from size in blocks and returns the offset where
+// the last limit lines begin.
+func tailStart(file io.ReaderAt, size int64, limit int) (int64, error) {
+	if size == 0 {
+		return 0, nil
+	}
+	end := size
+	last := make([]byte, 1)
+	if _, err := file.ReadAt(last, size-1); err != nil {
+		return 0, err
+	}
+	if last[0] == '\n' {
+		end--
+	}
+	block := make([]byte, tailBlockSize)
+	found := 0
+	for pos := end; pos > 0; {
+		n := int64(len(block))
+		if pos < n {
+			n = pos
+		}
+		pos -= n
+		chunk := block[:n]
+		if _, err := file.ReadAt(chunk, pos); err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		for i := len(chunk); ; {
+			i = bytes.LastIndexByte(chunk[:i], '\n')
+			if i < 0 {
+				break
+			}
+			found++
+			if found == limit {
+				return pos + int64(i) + 1, nil
+			}
 		}
 	}
-	return lines, scanner.Err()
+	return 0, nil
+}
+
+// ScanLines calls emit for every line in r, including a final unterminated
+// line. Lines longer than MaxLineBytes are truncated and marked.
+func ScanLines(r io.Reader, emit func(string) error) error {
+	reader := newLineReader(r, MaxLineBytes)
+	for {
+		line, err := reader.next()
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				return err
+			}
+			if line, ok := reader.flush(); ok {
+				return emit(line)
+			}
+			return nil
+		}
+		if err := emit(line); err != nil {
+			return err
+		}
+	}
 }
 
 // MaxLineBytes caps the bytes kept per log line; longer lines are cut and
@@ -293,6 +360,7 @@ func followFile(ctx context.Context, path string, poll time.Duration, fromEnd bo
 type Ring struct {
 	mu    sync.Mutex
 	lines []string
+	start int
 	limit int
 }
 
@@ -300,20 +368,22 @@ func NewRing(limit int) *Ring {
 	if limit < 1 {
 		limit = 1
 	}
-	return &Ring{limit: limit, lines: make([]string, 0, limit)}
+	return &Ring{limit: limit, lines: make([]string, 0, min(limit, 1024))}
 }
 func (r *Ring) Add(line string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.lines) == r.limit {
-		copy(r.lines, r.lines[1:])
-		r.lines[len(r.lines)-1] = line
+	if len(r.lines) < r.limit {
+		r.lines = append(r.lines, line)
 		return
 	}
-	r.lines = append(r.lines, line)
+	r.lines[r.start] = line
+	r.start = (r.start + 1) % r.limit
 }
 func (r *Ring) Snapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]string(nil), r.lines...)
+	out := make([]string, 0, len(r.lines))
+	out = append(out, r.lines[r.start:]...)
+	return append(out, r.lines[:r.start]...)
 }

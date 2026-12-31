@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http/httptest"
@@ -115,6 +116,19 @@ func TestFileTailThenStreamDoesNotReplayExistingLines(t *testing.T) {
 	<-done
 	if strings.Count(response.Body.String(), `"line":"new"`) != 1 || strings.Contains(response.Body.String(), `"line":"existing"`) {
 		t.Fatalf("unexpected stream replay: %s", response.Body.String())
+	}
+}
+func TestDockerTailTruncatesOverlongLine(t *testing.T) {
+	cfg := config.Defaults()
+	server := New(cfg, fakeDocker{containers: []logsource.Container{{ID: "abc", Name: "web"}}, tail: strings.Repeat("x", 2*logsource.MaxLineBytes) + "\nafter\n"}, nil)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/api/logs/tail?source=docker:abc", nil))
+	var body struct{ Lines []string }
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || len(body.Lines) != 2 {
+		t.Fatalf("unexpected tail: %d %v", response.Code, err)
+	}
+	if body.Lines[0] != strings.Repeat("x", logsource.MaxLineBytes)+logsource.TruncatedMarker || body.Lines[1] != "after" {
+		t.Fatalf("long line not truncated: %d bytes", len(body.Lines[0]))
 	}
 }
 func TestScanStreamStopsOnCanceledContext(t *testing.T) {

@@ -160,32 +160,7 @@ func (s *Server) handleGPU(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, s.gpu.Latest())
 }
 func scanStream(ctx context.Context, reader io.Reader, lines chan<- string) error {
-	buffer := make([]byte, 32*1024)
-	pending := ""
-	for {
-		n, err := reader.Read(buffer)
-		pending += string(buffer[:n])
-		for {
-			index := strings.IndexByte(pending, '\n')
-			if index < 0 {
-				break
-			}
-			line := strings.TrimSuffix(pending[:index], "\r")
-			pending = pending[index+1:]
-			if pushErr := pushLine(ctx, lines, line); pushErr != nil {
-				return pushErr
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if pending != "" {
-					return pushLine(ctx, lines, pending)
-				}
-				return nil
-			}
-			return err
-		}
-	}
+	return logsource.ScanLines(reader, func(line string) error { return pushLine(ctx, lines, line) })
 }
 func pushLine(ctx context.Context, lines chan<- string, line string) error {
 	select {
@@ -196,30 +171,11 @@ func pushLine(ctx context.Context, lines chan<- string, line string) error {
 	}
 }
 func readLines(reader io.Reader, limit int) ([]string, error) {
-	buffer := make([]byte, 32*1024)
-	pending := ""
 	lines := logsource.NewRing(limit)
-	for {
-		n, err := reader.Read(buffer)
-		pending += string(buffer[:n])
-		for {
-			index := strings.IndexByte(pending, '\n')
-			if index < 0 {
-				break
-			}
-			lines.Add(strings.TrimSuffix(pending[:index], "\r"))
-			pending = pending[index+1:]
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if pending != "" {
-					lines.Add(pending)
-				}
-				return lines.Snapshot(), nil
-			}
-			return nil, err
-		}
+	if err := logsource.ScanLines(reader, func(line string) error { lines.Add(line); return nil }); err != nil {
+		return nil, err
 	}
+	return lines.Snapshot(), nil
 }
 func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
