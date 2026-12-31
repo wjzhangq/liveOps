@@ -7,13 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"strings"
-	"time"
-
 	"logview/internal/config"
 	"logview/internal/gpu"
 	"logview/internal/logsource"
+	"net/http"
+	"strings"
+	"time"
 )
 
 //go:embed web/*
@@ -22,8 +21,8 @@ var webFiles embed.FS
 type DockerClient interface {
 	Running(context.Context) ([]logsource.Container, error)
 	Follow(context.Context, string) (io.ReadCloser, error)
+	Tail(context.Context, string, int) (io.ReadCloser, error)
 }
-
 type Server struct {
 	config config.Config
 	gpu    *gpu.Collector
@@ -41,13 +40,10 @@ func New(cfg config.Config, docker DockerClient, collector *gpu.Collector) *Serv
 	s.mux.Handle("/", http.FileServer(http.FS(webFiles)))
 	return s
 }
-
 func (s *Server) Handler() http.Handler { return s.mux }
-
 func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, map[string]any{"last_log": s.config.LastLog, "docker_log": s.config.Log.DockerLog, "gpu": s.config.GPU})
 }
-
 func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 	sources, err := s.logs.List(r.Context(), s.config.Log.DockerLog)
 	if err != nil && len(sources) == 0 {
@@ -56,11 +52,18 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{"sources": sources, "warning": errorString(err)})
 }
-
 func (s *Server) handleTail(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("source") == "" {
+		writeJSONError(w, http.StatusBadRequest, "source is required")
+		return
+	}
 	source, err := s.logs.Resolve(r.Context(), r.URL.Query().Get("source"), s.config.Log.DockerLog)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if source.Kind != "file" && source.Kind != "docker" {
+		writeJSONError(w, http.StatusNotFound, "unknown log source")
 		return
 	}
 	lines := []string{}
@@ -69,7 +72,7 @@ func (s *Server) handleTail(w http.ResponseWriter, r *http.Request) {
 	} else if s.logs.Docker != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		reader, openErr := s.logs.Docker.Follow(ctx, strings.TrimPrefix(source.ID, "docker:"))
+		reader, openErr := s.logs.Docker.Tail(ctx, strings.TrimPrefix(source.ID, "docker:"), s.config.LastLog)
 		if openErr != nil {
 			err = openErr
 		} else {
@@ -83,8 +86,11 @@ func (s *Server) handleTail(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{"lines": lines})
 }
-
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("source") == "" {
+		writeJSONError(w, http.StatusBadRequest, "source is required")
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeJSONError(w, http.StatusInternalServerError, "streaming is unavailable")
@@ -93,6 +99,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	source, err := s.logs.Resolve(r.Context(), r.URL.Query().Get("source"), s.config.Log.DockerLog)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if source.Kind != "file" && source.Kind != "docker" {
+		writeJSONError(w, http.StatusNotFound, "unknown log source")
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -104,7 +114,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		var followErr error
 		if source.Kind == "file" {
-			followErr = logsource.FollowFile(ctx, source.Path, 200*time.Millisecond, func(line string) error { return pushLine(ctx, lines, line) })
+			followErr = logsource.FollowFileFromEnd(ctx, source.Path, 200*time.Millisecond, func(line string) error { return pushLine(ctx, lines, line) })
 		} else if s.logs.Docker != nil {
 			var reader io.ReadCloser
 			reader, followErr = s.logs.Docker.Follow(ctx, strings.TrimPrefix(source.ID, "docker:"))
@@ -142,15 +152,17 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
-
 func (s *Server) handleGPU(w http.ResponseWriter, _ *http.Request) {
 	if !s.config.GPU {
 		writeJSONError(w, http.StatusNotFound, "GPU monitoring is disabled")
 		return
 	}
+	if s.gpu == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "GPU collector is unavailable")
+		return
+	}
 	writeJSON(w, s.gpu.Latest())
 }
-
 func scanStream(ctx context.Context, reader io.Reader, lines chan<- string) error {
 	buffer := make([]byte, 32*1024)
 	pending := ""
@@ -179,7 +191,6 @@ func scanStream(ctx context.Context, reader io.Reader, lines chan<- string) erro
 		}
 	}
 }
-
 func pushLine(ctx context.Context, lines chan<- string, line string) error {
 	select {
 	case lines <- line:
@@ -188,7 +199,6 @@ func pushLine(ctx context.Context, lines chan<- string, line string) error {
 		return ctx.Err()
 	}
 }
-
 func readLines(reader io.Reader, limit int) ([]string, error) {
 	buffer := make([]byte, 32*1024)
 	pending := ""
@@ -215,7 +225,6 @@ func readLines(reader io.Reader, limit int) ([]string, error) {
 		}
 	}
 }
-
 func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
