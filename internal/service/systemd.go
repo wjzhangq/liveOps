@@ -11,6 +11,8 @@ import (
 
 const unitPath = "/etc/systemd/system/liveops.service"
 
+var evalSymlinks = filepath.EvalSymlinks
+
 type Manager struct {
 	UnitPath  string
 	Systemctl func(...string) error
@@ -30,6 +32,9 @@ func (m Manager) Install(binary, configPath, workDir string) error {
 	for _, path := range []string{binary, configPath, workDir} {
 		if hiddenByPrivateTmp(path) {
 			return fmt.Errorf("%s is under /tmp or /var/tmp, which the service cannot see because of PrivateTmp=yes", path)
+		}
+		if resolved, err := evalSymlinks(path); err == nil && hiddenByPrivateTmp(resolved) {
+			return fmt.Errorf("%s resolves to %s under /tmp or /var/tmp, which the service cannot see because of PrivateTmp=yes", path, resolved)
 		}
 	}
 	data := fmt.Sprintf("[Unit]\nDescription=liveops read-only server\nAfter=network.target docker.service\n\n[Service]\nType=simple\nWorkingDirectory=%s\nExecStart=%s --config %s\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=read-only\nPrivateTmp=yes\n\n[Install]\nWantedBy=multi-user.target\n", systemdEscape(workDir), systemdEscape(binary), systemdEscape(configPath))
