@@ -146,6 +146,22 @@ func TestInstallRejectsSymlinkIntoPrivateTmp(t *testing.T) {
 	}
 }
 
+func TestInstallRejectsMissingFileUnderSymlinkIntoPrivateTmp(t *testing.T) {
+	previous := evalSymlinks
+	t.Cleanup(func() { evalSymlinks = previous })
+	evalSymlinks = func(path string) (string, error) {
+		if path == "/opt/link" {
+			return "/var/tmp/real", nil
+		}
+		return "", os.ErrNotExist
+	}
+	unit := filepath.Join(t.TempDir(), "liveops.service")
+	err := (Manager{UnitPath: unit, Systemctl: func(...string) error { return nil }}).Install("/opt/liveops/liveops", "/opt/link/sub/config.yaml", "/opt/liveops")
+	if err == nil || !strings.Contains(err.Error(), "/var/tmp/real/sub/config.yaml") {
+		t.Fatalf("Install error = %v", err)
+	}
+}
+
 func TestInstallRequiresAbsolutePaths(t *testing.T) {
 	if err := (Manager{UnitPath: filepath.Join(t.TempDir(), "unit")}).Install("relative", "/etc/liveops/config.yaml", "/"); err == nil {
 		t.Fatal("expected relative path rejection")

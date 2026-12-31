@@ -33,7 +33,7 @@ func (m Manager) Install(binary, configPath, workDir string) error {
 		if hiddenByPrivateTmp(path) {
 			return fmt.Errorf("%s is under /tmp or /var/tmp, which the service cannot see because of PrivateTmp=yes", path)
 		}
-		if resolved, err := evalSymlinks(path); err == nil && hiddenByPrivateTmp(resolved) {
+		if resolved := resolveExisting(path); hiddenByPrivateTmp(resolved) {
 			return fmt.Errorf("%s resolves to %s under /tmp or /var/tmp, which the service cannot see because of PrivateTmp=yes", path, resolved)
 		}
 	}
@@ -69,6 +69,25 @@ func (m Manager) systemctl(args ...string) error {
 	}
 	return run("systemctl", args...)
 }
+
+// resolveExisting follows symlinks in the longest existing prefix of path, so a
+// file that does not exist yet is still judged by where its parent points.
+func resolveExisting(path string) string {
+	path = filepath.Clean(path)
+	rest := ""
+	for {
+		if resolved, err := evalSymlinks(path); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return filepath.Join(path, rest)
+		}
+		rest = filepath.Join(filepath.Base(path), rest)
+		path = parent
+	}
+}
+
 func hiddenByPrivateTmp(path string) bool {
 	path = filepath.Clean(path)
 	for _, dir := range []string{"/tmp", "/var/tmp"} {
