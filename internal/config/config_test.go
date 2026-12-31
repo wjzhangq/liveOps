@@ -12,14 +12,12 @@ func TestDefaults(t *testing.T) {
 		t.Fatalf("unexpected defaults: %#v", cfg)
 	}
 }
-
 func TestLoadMissingUsesDefaults(t *testing.T) {
 	cfg, err := Load(filepath.Join(t.TempDir(), "missing.yaml"))
 	if err != nil || cfg.Port != 8080 {
 		t.Fatalf("Load() = %#v, %v", cfg, err)
 	}
 }
-
 func TestLoadPartialConfigKeepsDefaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("port: 9090\nlog:\n  files:\n    access: /var/log/access.log\n"), 0600); err != nil {
@@ -33,7 +31,6 @@ func TestLoadPartialConfigKeepsDefaults(t *testing.T) {
 		t.Fatalf("defaults not preserved: %#v", cfg)
 	}
 }
-
 func TestValidateRejectsUnsafeConfig(t *testing.T) {
 	cfg := Defaults()
 	cfg.Log.Files["relative"] = "var/log/app.log"
@@ -41,7 +38,6 @@ func TestValidateRejectsUnsafeConfig(t *testing.T) {
 		t.Fatal("expected relative path to be rejected")
 	}
 }
-
 func TestLoadRejectsUnknownFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("unknown: true\n"), 0600); err != nil {
@@ -49,5 +45,27 @@ func TestLoadRejectsUnknownFields(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("expected unknown field error")
+	}
+}
+func TestLoadRejectsMultipleDocuments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("port: 8080\n---\nport: 9090\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected multiple YAML documents rejection")
+	}
+}
+func TestLoadMapsFlatLogKeysToFileAliases(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("port: 8080\nlog:\n  file1: /var/log/nginx/access.log\n  docker_log: false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Log.Files["file1"] != "/var/log/nginx/access.log" || cfg.Log.DockerLog {
+		t.Fatalf("unexpected log config: %#v", cfg.Log)
 	}
 }

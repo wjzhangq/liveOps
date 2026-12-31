@@ -11,7 +11,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config defines the server's supported log sources and collection options.
 type Config struct {
 	Host    string    `yaml:"host"`
 	Port    int       `yaml:"port"`
@@ -19,16 +18,21 @@ type Config struct {
 	Log     LogConfig `yaml:"log"`
 	GPU     bool      `yaml:"gpu"`
 }
-
 type LogConfig struct {
-	Files     map[string]string `yaml:"files"`
+	Files     map[string]string `yaml:"-"`
 	DockerLog bool              `yaml:"docker_log"`
+}
+type rawConfig struct {
+	Host    string         `yaml:"host"`
+	Port    int            `yaml:"port"`
+	LastLog int            `yaml:"last_log"`
+	GPU     *bool          `yaml:"gpu"`
+	Log     map[string]any `yaml:"log"`
 }
 
 func Defaults() Config {
 	return Config{Host: "0.0.0.0", Port: 8080, LastLog: 100, GPU: true, Log: LogConfig{Files: map[string]string{}, DockerLog: true}}
 }
-
 func Load(path string) (Config, error) {
 	cfg := Defaults()
 	file, err := os.Open(path)
@@ -41,8 +45,52 @@ func Load(path string) (Config, error) {
 	defer file.Close()
 	decoder := yaml.NewDecoder(file)
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&cfg); err != nil {
+	var raw rawConfig
+	if err := decoder.Decode(&raw); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
+	}
+	if raw.Host != "" {
+		cfg.Host = raw.Host
+	}
+	if raw.Port != 0 {
+		cfg.Port = raw.Port
+	}
+	if raw.LastLog != 0 {
+		cfg.LastLog = raw.LastLog
+	}
+	if raw.GPU != nil {
+		cfg.GPU = *raw.GPU
+	}
+	if raw.Log != nil {
+		for key, value := range raw.Log {
+			if key == "docker_log" {
+				boolean, ok := value.(bool)
+				if !ok {
+					return Config{}, errors.New("log.docker_log must be a boolean")
+				}
+				cfg.Log.DockerLog = boolean
+				continue
+			}
+			if key == "files" {
+				files, ok := value.(map[string]any)
+				if !ok {
+					return Config{}, errors.New("log.files must be a map of aliases to absolute paths")
+				}
+				for alias, rawPath := range files {
+					filePath, ok := rawPath.(string)
+					if !ok {
+						return Config{}, fmt.Errorf("file log %q path must be a string", alias)
+					}
+					cfg.Log.Files[alias] = filePath
+				}
+				continue
+			}
+			filePath, ok := value.(string)
+			if !ok {
+				return Config{}, fmt.Errorf("file log %q path must be a string", key)
+			}
+			cfg.Log.Files[key] = filePath
+		}
 	}
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
@@ -59,7 +107,6 @@ func Load(path string) (Config, error) {
 	}
 	return cfg, nil
 }
-
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.Host) == "" {
 		return errors.New("host must not be empty")
