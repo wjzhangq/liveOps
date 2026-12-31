@@ -56,7 +56,9 @@ gpu: true
 
 ## systemd 服务
 
-在使用 systemd 的 Linux 主机上，先结束前台实例。将程序和配置放在固定、仅管理员可写的目录。当前 unit 未指定 `User=`，系统服务默认以 root 运行。安装会写入 `/etc/systemd/system/liveops.service`，引用现有程序、工作目录和配置路径，不复制文件。
+在使用 systemd 的 Linux 主机上，先结束前台实例。将程序和配置放在固定、仅管理员可写的目录。当前 unit 未指定 `User=`，系统服务默认以 root 运行。安装会写入 `/etc/systemd/system/liveops.service`，引用现有程序、工作目录和配置路径，不复制文件；路径中的 `%` 会转义为 `%%`，避免被 systemd 当作说明符展开。
+
+unit 启用了 `NoNewPrivileges=yes`、`ProtectSystem=strict`、`ProtectHome=read-only` 和 `PrivateTmp=yes`：服务只能读取文件系统，`/home` 只读，且看到的是私有的 `/tmp`。因此日志不要放在 `/tmp` 或 `/var/tmp` 下，前面“快速试用”中的临时目录只适合前台运行。这些选项尚未在真实 systemd 主机上验收 Docker 套接字和 GPU 命令的访问。
 
 ```sh
 sudo ./liveops install --config "$PWD/config.yaml"

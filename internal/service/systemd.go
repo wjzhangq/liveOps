@@ -27,7 +27,7 @@ func (m Manager) Install(binary, configPath, workDir string) error {
 	if !filepath.IsAbs(binary) || !filepath.IsAbs(configPath) || !filepath.IsAbs(workDir) {
 		return errors.New("binary, config, and working directory must be absolute paths")
 	}
-	data := fmt.Sprintf("[Unit]\nDescription=liveops read-only server\nAfter=network.target docker.service\n\n[Service]\nType=simple\nWorkingDirectory=%s\nExecStart=%s --config %s\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n", systemdEscape(workDir), systemdEscape(binary), systemdEscape(configPath))
+	data := fmt.Sprintf("[Unit]\nDescription=liveops read-only server\nAfter=network.target docker.service\n\n[Service]\nType=simple\nWorkingDirectory=%s\nExecStart=%s --config %s\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=read-only\nPrivateTmp=yes\n\n[Install]\nWantedBy=multi-user.target\n", systemdEscape(workDir), systemdEscape(binary), systemdEscape(configPath))
 	if err := os.MkdirAll(filepath.Dir(m.path()), 0755); err != nil {
 		return err
 	}

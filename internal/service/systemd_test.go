@@ -32,6 +32,14 @@ func TestInstallWritesUnitAndPreservesConfig(t *testing.T) {
 	if _, err := os.Stat(config); err != nil {
 		t.Fatalf("config should be preserved: %v", err)
 	}
+	for _, want := range []string{"\nNoNewPrivileges=yes\n", "\nProtectSystem=strict\n", "\nProtectHome=read-only\n", "\nPrivateTmp=yes\n"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("unit missing %q:\n%s", strings.TrimSpace(want), data)
+		}
+	}
+	if strings.Contains(string(data), "User=") {
+		t.Fatalf("unit should keep running as root:\n%s", data)
+	}
 }
 
 func TestInstallEscapesSpecifiers(t *testing.T) {
