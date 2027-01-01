@@ -79,7 +79,7 @@ func (c *Collector) Latest() Snapshot {
 	return cloneSnapshot(c.latest)
 }
 func cloneSnapshot(s Snapshot) Snapshot {
-	return Snapshot{Devices: append([]Device(nil), s.Devices...), Errors: append([]string(nil), s.Errors...), UpdatedAt: s.UpdatedAt}
+	return Snapshot{Devices: append([]Device{}, s.Devices...), Errors: append([]string{}, s.Errors...), UpdatedAt: s.UpdatedAt}
 }
 func (c *Collector) Start(ctx context.Context) {
 	if ctx == nil {

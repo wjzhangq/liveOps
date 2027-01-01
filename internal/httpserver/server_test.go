@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -110,13 +111,20 @@ func TestHandleGPUReportsMissingCollector(t *testing.T) {
 		t.Fatalf("got status %d", response.Code)
 	}
 }
+
+type missingGPURunner struct{}
+
+func (missingGPURunner) Run(context.Context, string, ...string) ([]byte, error) {
+	return nil, exec.ErrNotFound
+}
+
 func TestHandleGPUReturnsSharedSnapshot(t *testing.T) {
-	collector := gpu.NewCollector(nil, 0)
+	collector := gpu.NewCollector(missingGPURunner{}, 0)
 	collector.Collect(context.Background())
 	server := New(config.Defaults(), nil, collector)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/api/gpu", nil))
-	if response.Code != 200 || !strings.Contains(response.Body.String(), "updated_at") {
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "updated_at") || !strings.Contains(response.Body.String(), `"devices":[]`) {
 		t.Fatalf("unexpected response: %d %s", response.Code, response.Body.String())
 	}
 }
