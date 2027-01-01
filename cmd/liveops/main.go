@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -18,6 +19,11 @@ import (
 	"liveops/internal/httpserver"
 	"liveops/internal/service"
 )
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+var stdout io.Writer = os.Stdout
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -36,7 +42,12 @@ func run(args []string) error {
 	}
 	flags := flag.NewFlagSet("liveops", flag.ContinueOnError)
 	configPath := flags.String("config", "config.yaml", "path to YAML configuration")
+	showVersion := flags.Bool("version", false, "print version and exit")
 	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *showVersion {
+		_, err := fmt.Fprintf(stdout, "liveops %s\n", version)
 		return err
 	}
 	cfg, err := config.Load(*configPath)
