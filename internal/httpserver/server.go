@@ -19,21 +19,34 @@ import (
 var webFiles embed.FS
 
 type DockerClient = logsource.DockerClient
+
+const (
+	maxConcurrentStreams = 64
+	streamHeartbeat      = 20 * time.Second
+	// A switching or reconnecting browser opens its new stream before the
+	// server notices the old one closed, so a full cap waits briefly.
+	streamSlotWait = 2 * time.Second
+)
+
 type Server struct {
-	config config.Config
-	gpu    *gpu.Collector
-	logs   logsource.Catalog
-	mux    *http.ServeMux
+	config     config.Config
+	gpu        *gpu.Collector
+	logs       logsource.Catalog
+	mux        *http.ServeMux
+	streams    chan struct{}
+	heartbeat  time.Duration
+	streamWait time.Duration
 }
 
 func New(cfg config.Config, docker DockerClient, collector *gpu.Collector) *Server {
-	s := &Server{config: cfg, gpu: collector, logs: logsource.Catalog{Files: cfg.Log.Files, Docker: docker}, mux: http.NewServeMux()}
+	s := &Server{config: cfg, gpu: collector, logs: logsource.Catalog{Files: cfg.Log.Files, Docker: docker}, mux: http.NewServeMux(), streams: make(chan struct{}, maxConcurrentStreams), heartbeat: streamHeartbeat, streamWait: streamSlotWait}
 	s.mux.HandleFunc("GET /api/config", s.handleConfig)
 	s.mux.HandleFunc("GET /api/sources", s.handleSources)
 	s.mux.HandleFunc("GET /api/logs/tail", s.handleTail)
 	s.mux.HandleFunc("GET /api/logs/stream", s.handleStream)
 	s.mux.HandleFunc("GET /api/gpu", s.handleGPU)
-	s.mux.Handle("/", http.FileServer(http.FS(webFiles)))
+	s.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/web/", http.StatusFound) })
+	s.mux.Handle("GET /web/", http.FileServer(http.FS(webFiles)))
 	return s
 }
 func (s *Server) Handler() http.Handler { return s.mux }
@@ -101,10 +114,18 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "unknown log source")
 		return
 	}
+	if !s.acquireStream(r.Context()) {
+		writeJSONError(w, http.StatusServiceUnavailable, "too many concurrent log streams")
+		return
+	}
+	defer func() { <-s.streams }()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
-	ctx := r.Context()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	heartbeat := time.NewTicker(s.heartbeat)
+	defer heartbeat.Stop()
 	lines := make(chan string, 128)
 	errorsCh := make(chan error, 1)
 	go func() {
@@ -138,14 +159,36 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			flusher.Flush()
+		case <-heartbeat.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
 		case followErr := <-errorsCh:
 			if followErr != nil && !errors.Is(followErr, context.Canceled) {
 				payload, _ := json.Marshal(map[string]string{"error": followErr.Error()})
-				_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", payload)
+				_, _ = fmt.Fprintf(w, "event: failure\ndata: %s\n\n", payload)
 				flusher.Flush()
 			}
 			return
 		}
+	}
+}
+func (s *Server) acquireStream(ctx context.Context) bool {
+	select {
+	case s.streams <- struct{}{}:
+		return true
+	default:
+	}
+	timer := time.NewTimer(s.streamWait)
+	defer timer.Stop()
+	select {
+	case s.streams <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
 	}
 }
 func (s *Server) handleGPU(w http.ResponseWriter, _ *http.Request) {
@@ -182,8 +225,9 @@ func writeJSON(w http.ResponseWriter, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 func writeJSONError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	writeJSON(w, map[string]string{"error": message})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 }
 func errorString(err error) string {
 	if err == nil {
