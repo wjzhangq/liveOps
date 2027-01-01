@@ -2,6 +2,7 @@ package gpu
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os/exec"
 	"reflect"
@@ -63,6 +64,25 @@ func TestCollectorReturnsCopyOfPublishedSnapshot(t *testing.T) {
 	got.Devices = nil
 	if reflect.DeepEqual(collector.Latest().Devices, got.Devices) {
 		t.Fatal("Latest exposed mutable collector state")
+	}
+}
+
+func TestCollectorReturnsEmptyListsWithoutDevices(t *testing.T) {
+	collector := NewCollector(fakeRunner{errors: map[string]error{"nvidia-smi": exec.ErrNotFound, "xpu-smi": exec.ErrNotFound}}, time.Second)
+	collector.Collect(context.Background())
+	body, err := json.Marshal(collector.Latest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"devices":[]`) {
+		t.Fatalf("devices should be an empty list: %s", body)
+	}
+	body, err = json.Marshal(NewCollector(fakeRunner{outputs: map[string][]byte{"nvidia-smi": []byte("0, RTX, 40, 100, 200, 60, 80"), "xpu-smi": []byte("Device 0: Intel Arc\n")}}, time.Second).Collect(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"errors":[]`) {
+		t.Fatalf("errors should be an empty list: %s", body)
 	}
 }
 
