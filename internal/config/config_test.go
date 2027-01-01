@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -54,6 +55,19 @@ func TestLoadRejectsMultipleDocuments(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("expected multiple YAML documents rejection")
+	}
+}
+func TestLoadRejectsDuplicateFileAlias(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	content := "log:\n  app: /var/log/a.log\n  files:\n    app: /var/log/b.log\n"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		_, err := Load(path)
+		if err == nil || !strings.Contains(err.Error(), `"app"`) || !strings.Contains(err.Error(), "duplicate") {
+			t.Fatalf("Load() error = %v, want duplicate alias error naming app", err)
+		}
 	}
 }
 func TestLoadMapsFlatLogKeysToFileAliases(t *testing.T) {

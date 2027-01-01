@@ -2,6 +2,7 @@ package logsource
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type Source struct {
@@ -84,19 +86,176 @@ func TailFile(path string, limit int) ([]string, error) {
 		return nil, err
 	}
 	defer file.Close()
-	lines := make([]string, 0, limit)
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSuffix(scanner.Text(), "\r")
-		if len(lines) == limit {
-			copy(lines, lines[1:])
-			lines[len(lines)-1] = line
-		} else {
-			lines = append(lines, line)
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	start, err := tailStart(file, size, limit)
+	if err != nil {
+		return nil, err
+	}
+	ring := NewRing(limit)
+	if err := ScanLines(io.NewSectionReader(file, start, size-start), func(line string) error {
+		ring.Add(line)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return ring.Snapshot(), nil
+}
+
+const tailBlockSize = 64 * 1024
+
+// tailStart scans backwards from size in blocks and returns the offset where
+// the last limit lines begin.
+func tailStart(file io.ReaderAt, size int64, limit int) (int64, error) {
+	if size == 0 {
+		return 0, nil
+	}
+	end := size
+	last := make([]byte, 1)
+	if _, err := file.ReadAt(last, size-1); err != nil {
+		return 0, err
+	}
+	if last[0] == '\n' {
+		end--
+	}
+	block := make([]byte, tailBlockSize)
+	found := 0
+	for pos := end; pos > 0; {
+		n := int64(len(block))
+		if pos < n {
+			n = pos
+		}
+		pos -= n
+		chunk := block[:n]
+		read, err := file.ReadAt(chunk, pos)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		if read < len(chunk) {
+			// The file shrank during the scan; reading from the start stays
+			// correct because the caller keeps only the last limit lines.
+			return 0, nil
+		}
+		for i := len(chunk); ; {
+			i = bytes.LastIndexByte(chunk[:i], '\n')
+			if i < 0 {
+				break
+			}
+			found++
+			if found == limit {
+				return pos + int64(i) + 1, nil
+			}
 		}
 	}
-	return lines, scanner.Err()
+	return 0, nil
+}
+
+// ScanLines calls emit for every line in r, including a final unterminated
+// line. Lines longer than MaxLineBytes are truncated and marked.
+func ScanLines(r io.Reader, emit func(string) error) error {
+	reader := newLineReader(r, MaxLineBytes)
+	for {
+		line, err := reader.next()
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				return err
+			}
+			if line, ok := reader.flush(); ok {
+				return emit(line)
+			}
+			return nil
+		}
+		if err := emit(line); err != nil {
+			return err
+		}
+	}
+}
+
+// MaxLineBytes caps the bytes kept per log line; longer lines are cut and
+// end with TruncatedMarker.
+const MaxLineBytes = 64 * 1024
+
+const TruncatedMarker = "…[truncated]"
+
+// lineReader splits a stream into lines of at most MaxLineBytes. At EOF it
+// keeps an unterminated line pending so later reads can complete it.
+type lineReader struct {
+	reader    *bufio.Reader
+	max       int
+	pending   []byte
+	truncated bool
+	consumed  int64
+}
+
+func newLineReader(r io.Reader, limit int) *lineReader {
+	return &lineReader{reader: bufio.NewReaderSize(r, 64*1024), max: limit}
+}
+
+func (l *lineReader) reset(r io.Reader) {
+	l.reader.Reset(r)
+	l.pending = l.pending[:0]
+	l.truncated = false
+	l.consumed = 0
+}
+
+// next returns the next newline-terminated line. Errors, including io.EOF,
+// leave any unterminated line pending.
+func (l *lineReader) next() (string, error) {
+	for {
+		chunk, err := l.reader.ReadSlice('\n')
+		l.consumed += int64(len(chunk))
+		complete := err == nil
+		if complete {
+			chunk = chunk[:len(chunk)-1]
+		}
+		if room := l.max - len(l.pending); len(chunk) > room {
+			chunk = chunk[:max(room, 0)]
+			l.truncated = true
+		}
+		l.pending = append(l.pending, chunk...)
+		if complete {
+			line, _ := l.flush()
+			return line, nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return "", err
+		}
+	}
+}
+
+// flush returns and clears the pending unterminated line.
+func (l *lineReader) flush() (string, bool) {
+	if len(l.pending) == 0 && !l.truncated {
+		return "", false
+	}
+	line := l.pending
+	if l.truncated {
+		line = trimPartialRune(line)
+	} else {
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+	}
+	text := string(line)
+	if l.truncated {
+		text += TruncatedMarker
+	}
+	l.pending = l.pending[:0]
+	l.truncated = false
+	return text, true
+}
+
+func trimPartialRune(b []byte) []byte {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return b[:i]
+			}
+			break
+		}
+	}
+	return b
 }
 
 func FollowFile(ctx context.Context, path string, poll time.Duration, emit func(string) error) error {
@@ -118,7 +277,7 @@ func followFile(ctx context.Context, path string, poll time.Duration, fromEnd bo
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if fromEnd {
 		info, statErr := file.Stat()
 		if statErr != nil {
@@ -128,27 +287,38 @@ func followFile(ctx context.Context, path string, poll time.Duration, fromEnd bo
 			return err
 		}
 	}
-	reader := bufio.NewReader(file)
+	reader := newLineReader(file, MaxLineBytes)
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
-	var offset int64
+	var base int64
 	if fromEnd {
 		info, _ := file.Stat()
-		offset = info.Size()
+		base = info.Size()
 	}
-	for {
-		line, readErr := reader.ReadString('\n')
-		if len(line) > 0 {
-			offset += int64(len(line))
-			if err := emit(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")); err != nil {
+	// drain emits complete lines until EOF; a trailing partial line stays pending.
+	drain := func() error {
+		for {
+			line, readErr := reader.next()
+			if readErr != nil {
+				if errors.Is(readErr, io.EOF) {
+					return nil
+				}
+				return readErr
+			}
+			if err := emit(line); err != nil {
 				return err
 			}
 		}
-		if readErr == nil {
-			continue
+	}
+	flushPartial := func() error {
+		if line, ok := reader.flush(); ok {
+			return emit(line)
 		}
-		if !errors.Is(readErr, io.EOF) {
-			return readErr
+		return nil
+	}
+	for {
+		if err := drain(); err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -159,12 +329,15 @@ func followFile(ctx context.Context, path string, poll time.Duration, fromEnd bo
 		if statErr != nil {
 			return statErr
 		}
-		if current.Size() < offset {
+		if current.Size() < base+reader.consumed {
+			if err := flushPartial(); err != nil {
+				return err
+			}
 			if _, err := file.Seek(0, io.SeekStart); err != nil {
 				return err
 			}
-			reader.Reset(file)
-			offset = 0
+			reader.reset(file)
+			base = 0
 			continue
 		}
 		pathInfo, pathErr := os.Stat(path)
@@ -173,10 +346,18 @@ func followFile(ctx context.Context, path string, poll time.Duration, fromEnd bo
 			if openErr != nil {
 				continue
 			}
+			if err := drain(); err != nil {
+				_ = newFile.Close()
+				return err
+			}
+			if err := flushPartial(); err != nil {
+				_ = newFile.Close()
+				return err
+			}
 			_ = file.Close()
 			file = newFile
-			reader.Reset(file)
-			offset = 0
+			reader.reset(file)
+			base = 0
 			continue
 		}
 	}
@@ -185,6 +366,7 @@ func followFile(ctx context.Context, path string, poll time.Duration, fromEnd bo
 type Ring struct {
 	mu    sync.Mutex
 	lines []string
+	start int
 	limit int
 }
 
@@ -192,20 +374,22 @@ func NewRing(limit int) *Ring {
 	if limit < 1 {
 		limit = 1
 	}
-	return &Ring{limit: limit, lines: make([]string, 0, limit)}
+	return &Ring{limit: limit, lines: make([]string, 0, min(limit, 1024))}
 }
 func (r *Ring) Add(line string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.lines) == r.limit {
-		copy(r.lines, r.lines[1:])
-		r.lines[len(r.lines)-1] = line
+	if len(r.lines) < r.limit {
+		r.lines = append(r.lines, line)
 		return
 	}
-	r.lines = append(r.lines, line)
+	r.lines[r.start] = line
+	r.start = (r.start + 1) % r.limit
 }
 func (r *Ring) Snapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]string(nil), r.lines...)
+	out := make([]string, 0, len(r.lines))
+	out = append(out, r.lines[r.start:]...)
+	return append(out, r.lines[:r.start]...)
 }
