@@ -18,11 +18,7 @@ import (
 //go:embed web/*
 var webFiles embed.FS
 
-type DockerClient interface {
-	Running(context.Context) ([]logsource.Container, error)
-	Follow(context.Context, string) (io.ReadCloser, error)
-	Tail(context.Context, string, int) (io.ReadCloser, error)
-}
+type DockerClient = logsource.DockerClient
 type Server struct {
 	config config.Config
 	gpu    *gpu.Collector

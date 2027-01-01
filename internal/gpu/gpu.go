@@ -3,7 +3,6 @@ package gpu
 import (
 	"context"
 	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -110,21 +109,26 @@ func (c *Collector) commandContext(parent context.Context) (context.Context, con
 func (c *Collector) collectNVIDIA(parent context.Context, snapshot *Snapshot) {
 	ctx, cancel := c.commandContext(parent)
 	defer cancel()
-	out, err := c.Runner.Run(ctx, "nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw", "--format=csv,noheader,nounits")
+	out, err := c.Runner.Run(ctx, "nvidia-smi", "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw", "--format=csv,noheader,nounits")
 	if err != nil {
 		snapshot.Errors = append(snapshot.Errors, commandError("nvidia-smi", err))
 		return
 	}
 	reader := csv.NewReader(strings.NewReader(string(out)))
-	reader.FieldsPerRecord = 6
+	reader.FieldsPerRecord = 7
 	reader.TrimLeadingSpace = true
 	rows, err := reader.ReadAll()
 	if err != nil {
 		snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("nvidia-smi output: %v", err))
 		return
 	}
-	for index, row := range rows {
-		snapshot.Devices = append(snapshot.Devices, Device{Vendor: "NVIDIA", Index: index, Model: strings.TrimSpace(row[0]), Utilization: numeric(row[1], "%"), MemoryUsed: numeric(row[2], "MiB"), MemoryTotal: numeric(row[3], "MiB"), Temperature: numeric(row[4], "°C"), Power: numeric(row[5], "W")})
+	for _, row := range rows {
+		index, err := strconv.Atoi(strings.TrimSpace(row[0]))
+		if err != nil {
+			snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("nvidia-smi output: invalid index %q", row[0]))
+			continue
+		}
+		snapshot.Devices = append(snapshot.Devices, Device{Vendor: "NVIDIA", Index: index, Model: strings.TrimSpace(row[1]), Utilization: numeric(row[2], "%"), MemoryUsed: numeric(row[3], "MiB"), MemoryTotal: numeric(row[4], "MiB"), Temperature: numeric(row[5], "°C"), Power: numeric(row[6], "W")})
 	}
 }
 func (c *Collector) collectIntel(parent context.Context, snapshot *Snapshot) {
@@ -145,6 +149,12 @@ func (c *Collector) collectIntel(parent context.Context, snapshot *Snapshot) {
 func commandError(command string, err error) string {
 	if errors.Is(err, exec.ErrNotFound) {
 		return command + " not found"
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if stderr := strings.TrimSpace(string(exitErr.Stderr)); stderr != "" {
+			return command + ": " + err.Error() + ": " + stderr
+		}
 	}
 	return command + ": " + err.Error()
 }
@@ -215,58 +225,4 @@ func intelMemory(value string) Metric {
 		}
 	}
 	return Metric{Value: "—", Reason: "unsupported memory unit"}
-}
-func ParseIntel(data string) ([]Device, error) {
-	if strings.TrimSpace(data) == "" {
-		return nil, errors.New("empty Intel discovery output")
-	}
-	var payload any
-	if err := json.Unmarshal([]byte(data), &payload); err != nil {
-		return nil, err
-	}
-	root, ok := payload.(map[string]any)
-	if !ok {
-		return nil, errors.New("no device list in discovery output")
-	}
-	var raw []any
-	for _, key := range []string{"device_list", "devices", "device_info", "device"} {
-		if value, exists := root[key]; exists {
-			if list, ok := value.([]any); ok {
-				raw = list
-				break
-			}
-			if single, ok := value.(map[string]any); ok {
-				raw = []any{single}
-				break
-			}
-		}
-	}
-	if raw == nil {
-		return nil, errors.New("no device list in discovery output")
-	}
-	devices := make([]Device, 0, len(raw))
-	for index, item := range raw {
-		value, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		devices = append(devices, Device{Vendor: "Intel", Index: index, Model: firstString(value, "device_name", "name", "product_name", "device"), Utilization: firstMetric(value, "%", "gpu_util", "utilization", "render_util"), MemoryUsed: firstMetric(value, "MiB", "memory_used", "mem_used"), MemoryTotal: firstMetric(value, "MiB", "memory_total", "mem_total"), Temperature: firstMetric(value, "°C", "temperature", "gpu_temp"), Power: firstMetric(value, "W", "power", "power_usage")})
-	}
-	return devices, nil
-}
-func firstString(values map[string]any, keys ...string) string {
-	for _, key := range keys {
-		if value, ok := values[key].(string); ok && strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return "Unknown Intel GPU"
-}
-func firstMetric(values map[string]any, unit string, keys ...string) Metric {
-	for _, key := range keys {
-		if value, ok := values[key]; ok {
-			return numeric(fmt.Sprint(value), unit)
-		}
-	}
-	return Metric{Value: "—"}
 }

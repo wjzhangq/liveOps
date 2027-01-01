@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"liveops/internal/logsource"
 )
@@ -117,10 +116,3 @@ type cancelReadCloser struct {
 }
 
 func (c *cancelReadCloser) Close() error { c.cancel(); return c.ReadCloser.Close() }
-func Probe(socket string) error {
-	client := New(socket)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_, err := client.Running(ctx)
-	return err
-}

@@ -51,12 +51,14 @@ gpu: true
 
 - **文件日志**：切换标签时先加载最近几行，再通过 SSE 接收新增内容。程序轮询同名文件以跟踪轮转。快速截断后立即写回、加载与订阅间隙或断线期间可能漏行；回看时旧行仍可能被移出。需要完整记录时请查原始日志。
 - **Docker**：运行账户需能访问 `/var/run/docker.sock`。该权限通常等同于主机管理员权限，不要为方便而向所有用户开放套接字。当前版本不支持 `application/vnd.docker.raw-stream`，因此容器可列出但日志可能无法读取；重新订阅也可能重复历史行。没有 Docker 时请设置 `log.docker_log: false`。
-- **GPU**：按硬件安装对应驱动及 `nvidia-smi` 或 `xpu-smi`，确保运行账户能执行。页面显示型号、利用率、显存用量和总量、温度及功耗，不支持的指标显示 `—`。服务端启动后立即采集，目标周期为 1 秒，慢命令会延迟更新。浏览器可选择 1、2、5、10 秒读取共享快照，不改变采集周期。Intel 当前仅查询设备 `0`，命令及输出格式需在目标主机验证。
+- **GPU**：按硬件安装对应驱动及 `nvidia-smi` 或 `xpu-smi`，确保运行账户能执行。页面显示型号、利用率、显存用量和总量、温度及功耗，不支持的指标显示 `—`。服务端启动后立即采集，目标周期为 1 秒，慢命令会延迟更新。浏览器可选择 1、2、5、10 秒读取共享快照，不改变采集周期。NVIDIA 设备编号取自 `nvidia-smi` 的 `index` 字段。命令失败时，`/api/gpu` 的 `errors` 会附带命令的标准错误输出。Intel 当前仅查询设备 `0`，命令及输出格式需在目标主机验证。
 - **页面无数据**：检查 `GET /api/config` 的开关、`GET /api/sources` 的来源及告警、`GET /api/gpu` 的 `errors` 和 `updated_at`。若没有文件来源且 Docker 不可用，来源请求失败可能中断页面初始化。通过反向代理时请同时转发 `/web/` 和 `/api/`，对 `/api/logs/stream` 关闭响应缓冲。
 
 ## systemd 服务
 
-在使用 systemd 的 Linux 主机上，先结束前台实例。将程序和配置放在固定、仅管理员可写的目录。当前 unit 未指定 `User=`，系统服务默认以 root 运行。安装会写入 `/etc/systemd/system/liveops.service`，引用现有程序、工作目录和配置路径，不复制文件。
+在使用 systemd 的 Linux 主机上，先结束前台实例。将程序和配置放在固定、仅管理员可写的目录。当前 unit 未指定 `User=`，系统服务默认以 root 运行。安装会写入 `/etc/systemd/system/liveops.service`，引用现有程序、工作目录和配置路径，不复制文件；路径中的 `%` 会转义为 `%%`，避免被 systemd 当作说明符展开。
+
+unit 启用了 `NoNewPrivileges=yes`、`ProtectSystem=strict`、`ProtectHome=read-only` 和 `PrivateTmp=yes`：服务只能读取文件系统，`/home` 只读，且看到的是私有的 `/tmp`。因此日志不要放在 `/tmp` 或 `/var/tmp` 下；程序、配置或工作目录位于这两个目录下时，`install` 会直接拒绝。前面“快速试用”中的临时目录只适合前台运行。这些选项尚未在真实 systemd 主机上验收 Docker 套接字和 GPU 命令的访问。
 
 ```sh
 sudo ./liveops install --config "$PWD/config.yaml"
