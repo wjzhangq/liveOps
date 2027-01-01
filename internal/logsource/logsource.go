@@ -27,6 +27,9 @@ type Container struct {
 	ID   string
 	Name string
 }
+
+const dockerListTimeout = 3 * time.Second
+
 type DockerClient interface {
 	Running(context.Context) ([]Container, error)
 	Follow(context.Context, string) (io.ReadCloser, error)
@@ -46,7 +49,9 @@ func (c Catalog) List(ctx context.Context, dockerEnabled bool) ([]Source, error)
 	if !dockerEnabled || c.Docker == nil {
 		return items, nil
 	}
-	containers, err := c.Docker.Running(ctx)
+	dockerCtx, cancel := context.WithTimeout(ctx, dockerListTimeout)
+	defer cancel()
+	containers, err := c.Docker.Running(dockerCtx)
 	if err != nil {
 		if len(items) > 0 {
 			return items, fmt.Errorf("list Docker containers: %w", err)

@@ -116,6 +116,33 @@ func TestCatalogKeepsFilesWhenDockerUnavailable(t *testing.T) {
 	}
 }
 
+func TestCatalogBoundsDockerListing(t *testing.T) {
+	docker := &deadlineDocker{}
+	catalog := Catalog{Docker: docker}
+	items, err := catalog.List(context.Background(), true)
+	end := time.Now()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("List() = %#v, %v", items, err)
+	}
+	if docker.deadline.After(end.Add(3 * time.Second)) {
+		t.Fatalf("Docker listing deadline %v after return, want at most 3s", docker.deadline.Sub(end))
+	}
+}
+
+type deadlineDocker struct {
+	unavailableDocker
+	deadline time.Time
+}
+
+func (d *deadlineDocker) Running(ctx context.Context) ([]Container, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return nil, errors.New("Docker listing has no deadline")
+	}
+	d.deadline = deadline
+	return []Container{{ID: "abc", Name: "/web"}}, nil
+}
+
 type unavailableDocker struct{}
 
 func (unavailableDocker) Running(context.Context) ([]Container, error) {

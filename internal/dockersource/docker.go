@@ -1,7 +1,9 @@
 package dockersource
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,21 +100,92 @@ func (c *Client) logs(ctx context.Context, id string, limit int, follow bool) (i
 	query := url.Values{"stdout": {"1"}, "stderr": {"1"}, "timestamps": {"0"}, "tail": {strconv.Itoa(limit)}}
 	if follow {
 		query.Set("follow", "1")
+		query.Set("tail", "0")
 	}
 	response, err := c.request(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/logs?"+query.Encode())
 	if err != nil {
 		return nil, err
 	}
-	if strings.Contains(response.Header.Get("Content-Type"), "application/vnd.docker.raw-stream") {
-		_ = response.Body.Close()
-		return nil, errors.New("Docker raw stream framing is not supported")
+	return &logReader{Reader: newStreamReader(response.Header.Get("Content-Type"), response.Body), body: response.Body}, nil
+}
+
+type logReader struct {
+	io.Reader
+	body io.Closer
+}
+
+func (r *logReader) Close() error { return r.body.Close() }
+
+// Docker daemons before API 1.42 label multiplexed (non-TTY) logs as raw-stream
+// or octet-stream, so anything not labeled multiplexed is sniffed: a frame header
+// starts with stream byte 0-3, which TTY text does not.
+func newStreamReader(contentType string, body io.Reader) io.Reader {
+	if strings.Contains(contentType, "application/vnd.docker.multiplexed-stream") {
+		return &demuxReader{source: body}
 	}
-	return &cancelReadCloser{ReadCloser: response.Body, cancel: func() { _ = response.Body.Close() }}, nil
+	return &sniffReader{source: bufio.NewReader(body)}
 }
 
-type cancelReadCloser struct {
-	io.ReadCloser
-	cancel func()
+type sniffReader struct {
+	source *bufio.Reader
+	reader io.Reader
 }
 
-func (c *cancelReadCloser) Close() error { c.cancel(); return c.ReadCloser.Close() }
+func (r *sniffReader) Read(p []byte) (int, error) {
+	if r.reader == nil {
+		first, err := r.source.Peek(1)
+		if len(first) == 0 {
+			return 0, err
+		}
+		r.reader = r.source
+		if first[0] <= systemErrStream {
+			if header, _ := r.source.Peek(8); len(header) == 8 && header[1] == 0 && header[2] == 0 && header[3] == 0 {
+				r.reader = &demuxReader{source: r.source}
+			}
+		}
+	}
+	return r.reader.Read(p)
+}
+
+// systemErrStream frames carry a daemon error such as "Error grabbing logs".
+const systemErrStream = 3
+
+// demuxReader merges stdout and stderr payloads from Docker's 8-byte framed stream:
+// byte 0 is the stream type, bytes 4-7 the big-endian payload length.
+type demuxReader struct {
+	source    io.Reader
+	remaining uint32
+	header    [8]byte
+	err       error
+}
+
+func (r *demuxReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	for r.remaining == 0 {
+		if _, err := io.ReadFull(r.source, r.header[:]); err != nil {
+			return 0, err
+		}
+		if r.header[0] > systemErrStream || r.header[1] != 0 || r.header[2] != 0 || r.header[3] != 0 {
+			return 0, fmt.Errorf("malformed Docker stream frame header %x", r.header)
+		}
+		r.remaining = binary.BigEndian.Uint32(r.header[4:])
+		if r.header[0] == systemErrStream {
+			message, _ := io.ReadAll(io.LimitReader(r.source, int64(min(r.remaining, 4096))))
+			r.err = fmt.Errorf("Docker log stream error: %s", strings.TrimSpace(string(message)))
+		}
+		if r.err != nil {
+			return 0, r.err
+		}
+	}
+	if uint32(len(p)) > r.remaining {
+		p = p[:r.remaining]
+	}
+	n, err := r.source.Read(p)
+	r.remaining -= uint32(n)
+	if errors.Is(err, io.EOF) && r.remaining > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
+}
